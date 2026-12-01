@@ -25,7 +25,11 @@ const debugLog = (label, data) => {
 //                   { wheel: 위로 휠 신호 보낼지, waitMs: 변화 기다리는 시간, maxMs: 맨 위 단계 최대 시간 }
 //   moreAbove:      (선택) "전체 질문을 보려면 ⇅" 안내를 띄울 조건
 //                   'gap'(기본): 위쪽에 빈 공간(가상화로 빠진 턴)이 보이면 / 'untilLoaded': 전체 불러오기 전까지 항상
+//   wheelBeforeJump: (선택) 질문으로 이동하기 직전에 위로 휠 신호를 보낼지 (사이트가 화면을 맨 아래에 붙잡아 둘 때)
+//                   맨 아래로 끌려 돌아가면 휠 신호와 이동을 최대 2번 다시 시도
 //   multiQuestionTurns: (선택) 한 턴에 질문이 여러 개 들어갈 수 있는지 → 질문 키에 턴 안 순서를 붙임
+//   smoothJumpMaxScreens: (선택) 질문이 화면 높이의 몇 배보다 멀면 부드럽게 말고 바로 이동 (없으면 항상 부드럽게)
+//   positionFromBottom: (선택) 화면 밖 질문으로 갈 때 저장 위치를 대화 끝에서부터의 거리로 계산 (없으면 위에서부터)
 
 // 대화 턴 키 (Claude, ChatGPT 실측 공통): 질문/답변 턴마다 붙는 고유 UUID
 const TURN_KEY_ATTR = 'data-turn-key';
@@ -54,8 +58,15 @@ const SITES = {
     topLoad: { wheel: true, waitMs: 2500, maxMs: 40000 },
     // 이전 메시지를 아예 안 받아온 상태라 위쪽 빈 공간으로 판정할 수 없음 (실측: 11개 중 5개만, 빈 공간 없음)
     moreAbove: 'untilLoaded',
+    // 새로고침 직후·답변이 끝난 직후에는 화면을 맨 아래에 붙잡아 둬서, 위로 이동해도 0.7초 뒤 맨 아래로 돌아감
+    // (실측 fromBottom 0). 사용자 휠 입력이 있으면 풀림: 휠 신호 1번 후 같은 이동 성공 (fromBottom 9693)
+    wheelBeforeJump: true,
     // 답변 중에 보낸 질문은 앞 질문과 같은 턴에 들어감 (실측: 턴 4개에 질문 6개)
-    multiQuestionTurns: true
+    multiQuestionTurns: true,
+    // 부드럽게 이동하는 도중 화면을 다시 그려 위치가 어긋남 (실측 top -1019, 답변 중 top -5에서 멈춤)
+    smoothJumpMaxScreens: 1.5,
+    // 맨 아래로 끌려간 뒤 같은 위치로 가면 한참 위 질문이 나옴 (실측: 목표 9번인데 3번 근처) → 끝에서부터 거리 사용
+    positionFromBottom: true
   },
   claude: {
     match: h => h.includes('claude.ai'),
@@ -426,6 +437,8 @@ class AicusNavigator {
     // 가상화 사이트(Claude, ChatGPT)용 누적 목록: data-turn-key → { key, text, y, element }
     this.questionMap = new Map();
     this.questionOrder = [];
+    // 바뀐 질문 키 기록: 이전 키 → 새 키 (ChatGPT). 키가 UUID라 대화끼리 섞이지 않아 탭 동안 유지
+    this.renamedKeys = new Map();
     this.questionMapUrl = window.location.href;
     // 같은 탭 안에서 대화별 누적 목록 기억 (메모리만 사용, 저장소 X, 새로고침하면 사라짐)
     this.conversationCache = new Map();
@@ -690,18 +703,25 @@ class AicusNavigator {
           .filter(Boolean);
         const oldKey = findRenamedKey(el, text, candidates);
         debugLog('new turn key', { renamed: !!oldKey, map: this.questionMap.size, rendered: userMessages.length });
-        if (oldKey) this.renameQuestionKey(oldKey, key);
+        // 목록도 다시 만들어야 클릭할 때 바뀐 키로 찾음 (안 하면 다음 변화 전까지 이동 실패)
+        if (oldKey) {
+          this.renameQuestionKey(oldKey, key);
+          changed = true;
+        }
       }
 
       const prev = this.questionMap.get(key);
       if (!prev || prev.text !== text) changed = true;
 
       let y = prev ? prev.y : null;
+      // fromBottom: 대화 끝에서부터의 거리 (positionFromBottom 사이트에서 이동 위치로 사용)
+      let fromBottom = prev ? prev.fromBottom : null;
       if (measure) {
         scroller = this.findScroller(el);
         y = this.getScrollY(el, scroller);
+        fromBottom = scroller.scrollHeight - y;
       }
-      this.questionMap.set(key, { key, text, y, element: el });
+      this.questionMap.set(key, { key, text, y, fromBottom, element: el });
 
       // 앞에서 처리한 질문 바로 뒤에 오도록 순서 병합
       const idx = this.questionOrder.indexOf(key);
@@ -727,7 +747,18 @@ class AicusNavigator {
     this.questionMap.set(newKey, { ...entry, key: newKey });
     const idx = this.questionOrder.indexOf(oldKey);
     if (idx !== -1) this.questionOrder[idx] = newKey;
+    this.renamedKeys.set(oldKey, newKey);
     this.stars.rename(this.getConversationId(), oldKey, newKey);
+  }
+
+  // 키가 여러 번 바뀌었어도 지금 목록에 있는 최신 키로 따라감
+  resolveQuestionKey(key) {
+    const seen = new Set();
+    while (!this.questionMap.has(key) && this.renamedKeys.has(key) && !seen.has(key)) {
+      seen.add(key);
+      key = this.renamedKeys.get(key);
+    }
+    return key;
   }
 
   // 별표를 대화별로 나누는 기준: 주소의 경로 (예: /c/<id>, /chat/<id>, /app/<id>)
@@ -2010,7 +2041,8 @@ class AicusNavigator {
     }
   }
 
-  scrollToQuestion(question) {
+  // attempt: 맨 아래로 끌려 돌아가 다시 시도하는 횟수 (wheelBeforeJump 사이트만)
+  scrollToQuestion(question, attempt = 0) {
     // 키가 없는 사이트(Gemini 등): 기존 방식
     if (!question.key) {
       if (question.element) {
@@ -2020,20 +2052,53 @@ class AicusNavigator {
       return;
     }
 
+    const site = this.adapter.site;
+    // 키가 바뀌는 사이트(ChatGPT): 클릭 시점에 바뀐 키를 먼저 반영 (다음 스캔을 기다리면 그동안 이동 실패)
+    // 순번이 아니라 키로 다시 찾음: 위에 이전 질문이 붙으면 순번이 밀려 다른 질문을 고름 (실측: 다시 시도 때 idx 2 → 0)
+    if (site?.findRenamedKey) {
+      this.captureRendered();
+      const key = this.resolveQuestionKey(question.key);
+      question = this.questions.find(q => q.key === key) || question;
+    }
+    // 사이트가 화면을 맨 아래에 붙잡아 두는 경우 위로 휠 신호로 풀어 줌 (화면은 움직이지 않음)
+    const releasePin = s => {
+      if (site?.wheelBeforeJump) s?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }));
+    };
+
     const findLive = () => this.adapter.getUserMessages().find(el => this.getQuestionKey(el) === question.key);
 
     // smooth: 이미 렌더된 질문으로 갈 때 / instant: 한 화면씩 찾아온 뒤 (애니메이션이 겹쳐 버벅이지 않도록)
     const scrollAndSettle = (el, behavior = 'smooth') => {
+      // smoothJumpMaxScreens 사이트: 멀리 있는 질문은 바로 이동 (부드럽게 가는 도중 다시 그려져 끊기지 않도록)
+      if (behavior === 'smooth' && site?.smoothJumpMaxScreens) {
+        const r = el.getBoundingClientRect();
+        const distance = Math.abs(r.top + r.height / 2 - window.innerHeight / 2);
+        if (distance > window.innerHeight * site.smoothJumpMaxScreens) behavior = 'instant';
+      }
       el.scrollIntoView({ behavior, block: 'center' });
       this.highlightElement(el);
+      // 도착한 뒤에도 다시 맨 아래로 끌려가는 경우가 있어(실측) 도착 직후 한 번 더 휠 신호 (추정 대응)
+      if (site?.wheelBeforeJump) setTimeout(() => releasePin(this.findScroller(el)), 150);
       // 스크롤 중 위쪽 질문이 다시 렌더되며 높이가 바뀌면 목표에서 벗어날 수 있어 한 번 보정
       setTimeout(() => {
         const live = findLive();
+        const s = this.findScroller(live || el);
+        const fromBottom = Math.round(s.scrollHeight - s.scrollTop - s.clientHeight);
+        // 맨 아래로 끌려 돌아감: 목표가 안 보이는데 맨 아래에 있음 → 휠 신호부터 다시 시도
+        // 끌어내리는 도중에 다시 가면 또 밀려나므로(실측: 한 화면씩 8번 찾음) 잠깐 기다린 뒤 시도
+        if (site?.wheelBeforeJump && attempt < 2 && fromBottom < 5) {
+          const rect = live?.getBoundingClientRect();
+          if (!rect || rect.bottom < 0 || rect.top > window.innerHeight) {
+            setTimeout(() => this.scrollToQuestion(question, attempt + 1), 300);
+            return;
+          }
+        }
         if (!live) return;
         // 스크롤이 끝난 뒤의 정확한 위치로 저장값 갱신 (다음 점프가 정확해지도록)
         const stored = this.questionMap.get(question.key);
         if (stored) {
-          stored.y = this.getScrollY(live, this.findScroller(live));
+          stored.y = this.getScrollY(live, s);
+          stored.fromBottom = s.scrollHeight - stored.y;
         }
         const rect = live.getBoundingClientRect();
         if (rect.top < 0 || rect.bottom > window.innerHeight) {
@@ -2043,6 +2108,14 @@ class AicusNavigator {
       }, 700);
     };
 
+    const getScroller = () => {
+      const anyRendered = this.getAnchorElement();
+      return this.scroller && this.scroller.isConnected
+        ? this.scroller
+        : (anyRendered ? this.findScroller(anyRendered) : null);
+    };
+    if (site?.wheelBeforeJump) releasePin(getScroller());
+
     const live = findLive();
     if (live) {
       scrollAndSettle(live);
@@ -2051,15 +2124,17 @@ class AicusNavigator {
 
     // DOM에서 빠진 질문: 저장된 위치(있으면)로 먼저 이동한 뒤,
     // 지금 렌더된 질문들과 목록 순서를 비교해 위/아래로 한 화면씩 이동하며 다시 찾기
-    const anyRendered = this.getAnchorElement();
-    const scroller = this.scroller && this.scroller.isConnected
-      ? this.scroller
-      : (anyRendered ? this.findScroller(anyRendered) : null);
+    const scroller = getScroller();
     if (!scroller) return;
 
     const targetIdx = this.questionOrder.indexOf(question.key);
-    if (question.y != null) {
-      this.jumpScroll(scroller, Math.max(0, question.y - scroller.clientHeight / 2));
+    // positionFromBottom 사이트: 위쪽 턴을 빼고 다시 그려 위에서부터의 위치가 바뀌므로 끝에서부터의 거리로 이동
+    const pos = site?.positionFromBottom ? (this.questionMap.get(question.key) || question) : question;
+    const targetY = site?.positionFromBottom && pos.fromBottom != null
+      ? scroller.scrollHeight - pos.fromBottom
+      : pos.y;
+    if (targetY != null) {
+      this.jumpScroll(scroller, Math.max(0, targetY - scroller.clientHeight / 2));
     }
 
     // 대화 전체를 한쪽 끝에서 반대쪽 끝까지 훑을 수 있는 횟수 (긴 답변이 많아도 중간에 멈추지 않도록)
@@ -2082,6 +2157,7 @@ class AicusNavigator {
         .filter(i => i >= 0);
       const minIdx = renderedIdx.length ? Math.min(...renderedIdx) : -1;
       const dir = minIdx === -1 || targetIdx < minIdx ? -1 : 1;
+      releasePin(scroller);
       this.jumpScroll(scroller, scroller.scrollTop + dir * stepSize);
       setTimeout(step, 150);
     };
