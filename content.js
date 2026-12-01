@@ -47,9 +47,16 @@ const SITES = {
     // data-message-author-role은 0개라 사용 안 함)
     assistantMessage: '[data-conversation-role="assistant"]',
     // 한 턴에 질문+답변이 함께 있음 (실측: 보이는 턴 수 = 보이는 질문 수 3/3, 5/5)
-    // 이미지가 있는 턴은 뺌: 이미지만 보낸 질문 턴(말풍선 없음, 실측), 그림 답변 턴
+    // 질문 쪽에 이미지가 있는 턴은 뺌: 이미지만 보낸 질문 턴(말풍선 없음, 실측)
+    // 질문 이미지는 답변 요소보다 앞, 웹 검색 출처 아이콘은 답변 요소보다 뒤 (실측: 그림+텍스트 질문 pre1/post1, 텍스트만 pre0/post2)
+    // 답변 요소를 못 찾으면 이미지가 하나라도 있는 턴은 뺌 (오탐 방지)
     countEvidence({ turns }) {
-      return turns.filter(t => !t.querySelector('img')).length;
+      return turns.filter(t => {
+        const imgs = [...t.querySelectorAll('img')];
+        const answer = t.querySelector(this.assistantMessage);
+        if (!answer) return imgs.length === 0;
+        return !imgs.some(img => img.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }).length;
     },
     evidenceMin: 2,
     // 다른 대화로 이동해도 이전 대화의 질문을 숨긴 채 DOM에 남겨두므로 보이는 것만 사용
