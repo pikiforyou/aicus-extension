@@ -1820,9 +1820,9 @@ class AicusNavigator {
         text-shadow: 0 1px 2px rgba(0,0,0,0.5);
       }
 
+      /* 오류 정보 설정 줄(.report-section)과 같은 크기·여백 */
       .coffee-section {
         margin-top: 8px;
-        padding-top: 8px;
         border-top: 1px solid var(--border-color);
         display: flex;
         align-items: center;
@@ -1831,6 +1831,8 @@ class AicusNavigator {
         transition: all 0.2s ease;
         border-radius: 4px;
         padding: 6px 8px;
+        font-size: 12px;
+        line-height: 1.5;
       }
 
       .coffee-section:hover {
@@ -1846,26 +1848,38 @@ class AicusNavigator {
       }
 
       .coffee-emoji {
-        font-size: 14px;
+        font-size: 12px;
+        width: 13px;
+        text-align: center;
         flex-shrink: 0;
       }
 
+      /* 평소 "Coffee?", 마우스를 올리면 "개발자에게 커피 한잔 사주기!" */
+      .coffee-label,
       .coffee-text {
-        font-size: 10px;
-        color: #666;
-        opacity: 0;
-        transform: translateX(-10px);
-        transition: all 0.3s ease;
+        font-size: 12px;
+        color: #333;
         white-space: nowrap;
+        animation: coffee-fade 0.3s ease;
       }
 
+      .dark .coffee-label,
       .dark .coffee-text {
-        color: #a0a0a0;
+        color: #e2e8f0;
+      }
+
+      .coffee-text,
+      .coffee-section:hover .coffee-label {
+        display: none;
       }
 
       .coffee-section:hover .coffee-text {
-        opacity: 1;
-        transform: translateX(0);
+        display: inline;
+      }
+
+      @keyframes coffee-fade {
+        from { opacity: 0; transform: translateX(-6px); }
+        to { opacity: 1; transform: translateX(0); }
       }
 
       .resize-handle {
@@ -1970,6 +1984,7 @@ class AicusNavigator {
         </div>
         <div class="coffee-section">
           <span class="coffee-emoji">☕</span>
+          <span class="coffee-label">Coffee?</span>
           <span class="coffee-text">개발자에게 커피 한잔 사주기!</span>
         </div>
       </div>
