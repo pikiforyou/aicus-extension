@@ -28,6 +28,10 @@ const debugLog = (label, data) => {
 //   wheelBeforeJump: (선택) 질문으로 이동하기 직전에 위로 휠 신호를 보낼지 (사이트가 화면을 맨 아래에 붙잡아 둘 때)
 //                   맨 아래로 끌려 돌아가면 휠 신호와 이동을 최대 2번 다시 시도
 //   multiQuestionTurns: (선택) 한 턴에 질문이 여러 개 들어갈 수 있는지 → 질문 키에 턴 안 순서를 붙임
+//   assistantMessage: 답변 요소 선택자 (실측값)
+//   countEvidence({ turns }): 질문이 있어야 할 증거 개수. 질문이 0개인데 이 값이 evidenceMin 이상이면 질문 선택자 고장으로 봄
+//                   turns: 지금 그려진 바깥쪽 턴(보이는 것만). 이미지 질문처럼 글 질문이 없을 수 있는 경우는 빼고 셈
+//   evidenceMin:    위 증거의 최소 개수 (오탐 방지)
 //   smoothJumpMaxScreens: (선택) 질문이 화면 높이의 몇 배보다 멀면 부드럽게 말고 바로 이동 (없으면 항상 부드럽게)
 //   positionFromBottom: (선택) 화면 밖 질문으로 갈 때 저장 위치를 대화 끝에서부터의 거리로 계산 (없으면 위에서부터)
 
@@ -37,8 +41,17 @@ const TURN_KEY_ATTR = 'data-turn-key';
 const SITES = {
   chatgpt: {
     match: h => h.includes('openai.com') || h.includes('chatgpt.com'),
-    selectorVersion: '2026.11.1',
+    selectorVersion: '2026.12.1',
     userMessage: '[data-user-message-bubble="true"]',
+    // 답변 영역 표시 제목 (실측: 보이는 턴마다 H4[data-conversation-role] user/assistant 1개씩,
+    // data-message-author-role은 0개라 사용 안 함)
+    assistantMessage: '[data-conversation-role="assistant"]',
+    // 한 턴에 질문+답변이 함께 있음 (실측: 보이는 턴 수 = 보이는 질문 수 3/3, 5/5)
+    // 이미지가 있는 턴은 뺌: 이미지만 보낸 질문 턴(말풍선 없음, 실측), 그림 답변 턴
+    countEvidence({ turns }) {
+      return turns.filter(t => !t.querySelector('img')).length;
+    },
+    evidenceMin: 2,
     // 다른 대화로 이동해도 이전 대화의 질문을 숨긴 채 DOM에 남겨두므로 보이는 것만 사용
     visibleOnly: true,
     turns: true,
@@ -70,8 +83,16 @@ const SITES = {
   },
   claude: {
     match: h => h.includes('claude.ai'),
-    selectorVersion: '2026.11.1',
+    selectorVersion: '2026.12.1',
     userMessage: '[data-testid="user-message"]',
+    // 답변 턴은 턴 요소 자신이 assistant-message (실측: 23턴 중 12, 안쪽 요소가 아님)
+    assistantMessage: '[data-testid="assistant-message"]',
+    // 질문과 답변이 각각 별도 턴 → 답변이 아닌 턴 = 질문 턴 (실측: 23턴, 증거 11 = 질문 11)
+    // 이미지가 있는 턴은 뺌: 이미지만 보낸 질문 턴(user-message 없음), 파일/이미지를 만든 답변 턴 (실측)
+    countEvidence({ turns }) {
+      return turns.filter(t => !t.matches(this.assistantMessage) && !t.querySelector('img')).length;
+    },
+    evidenceMin: 2,
     visibleOnly: false,
     turns: true,
     relevantWithin: '[data-testid*="conversation"]',
@@ -84,8 +105,20 @@ const SITES = {
   },
   gemini: {
     match: h => h.includes('gemini.google.com') || h.includes('bard.google.com'),
-    selectorVersion: '2026.11.1',
+    selectorVersion: '2026.12.1',
     userMessage: '.user-query-bubble-with-background',
+    // 질문마다 답변 1개 (실측: model-response 수 = 질문 수 2/2, 7/7, 새 대화 0)
+    assistantMessage: 'model-response',
+    // 보이는 답변 수 - 이미지가 있는 질문 수 (이미지만 보낸 질문은 말풍선 없음, 실측)
+    // user-query 이름이 바뀌어도 빼는 수가 0이 될 뿐이라 감지는 유지됨
+    countEvidence() {
+      const answers = Array.from(document.querySelectorAll(this.assistantMessage))
+        .filter(el => el.checkVisibility()).length;
+      const imageQuestions = Array.from(document.querySelectorAll('user-query'))
+        .filter(q => q.querySelector('img')).length;
+      return Math.max(0, answers - imageQuestions);
+    },
+    evidenceMin: 3,
     visibleOnly: false,
     turns: false,
     relevantWithin: 'main[role="main"]',
@@ -524,8 +557,16 @@ class AicusNavigator {
       turns: this.getRenderedTurns().length,
       turnsAll: document.querySelectorAll(`[${TURN_KEY_ATTR}]`).length,
       map: this.questionMap.size,
-      list: this.questions.length
+      list: this.questions.length,
+      evidence: this.countEvidence()
     });
+  }
+
+  // 질문이 있어야 할 증거 개수 (SITES.countEvidence, 없으면 null)
+  countEvidence() {
+    const site = this.adapter.site;
+    if (!site?.countEvidence) return null;
+    return site.countEvidence({ turns: site.turns ? this.getRenderedTurns() : [] });
   }
 
   scanForQuestions() {
