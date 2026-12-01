@@ -645,6 +645,8 @@ class AicusNavigator {
       this.brokenState = { url: check.url, kind, state };
       debugLog('broken', { kind, ...state });
       this.finishEmptyCheck();
+      // 빈 목록 자리에 안내문 표시 (finish 후라 판정을 다시 시작하지 않음)
+      this.updateQuestionsList();
       return;
     }
     check.last = kind;
@@ -989,6 +991,17 @@ class AicusNavigator {
         debugLog('empty', { ms: Math.round(performance.now() - (this.navAt || 0)), kind: hasQuestions ? 'searching' : offscreenOnly ? 'offscreen' : 'notfound' });
       }
       this.startEmptyCheck();
+
+      // 고장으로 확정된 대화: 빈 목록 문구 대신 안내 (팝업·배지 없이 목록 자리에만)
+      if (this.brokenState && this.brokenState.url === window.location.href) {
+        content.innerHTML = `
+          <div class="empty-state">
+            <div>⚠ 이 사이트 화면이 바뀌어<br>질문을 찾지 못하고 있어요.</div>
+            <div class="empty-sub">업데이트로 고칠게요. 조금만 기다려 주세요.</div>
+          </div>
+        `;
+        return;
+      }
 
       content.innerHTML = `
         <div class="empty-state">
