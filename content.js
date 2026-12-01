@@ -25,6 +25,7 @@ const debugLog = (label, data) => {
 //                   { wheel: 위로 휠 신호 보낼지, waitMs: 변화 기다리는 시간, maxMs: 맨 위 단계 최대 시간 }
 //   moreAbove:      (선택) "전체 질문을 보려면 ⇅" 안내를 띄울 조건
 //                   'gap'(기본): 위쪽에 빈 공간(가상화로 빠진 턴)이 보이면 / 'untilLoaded': 전체 불러오기 전까지 항상
+//   multiQuestionTurns: (선택) 한 턴에 질문이 여러 개 들어갈 수 있는지 → 질문 키에 턴 안 순서를 붙임
 
 // 대화 턴 키 (Claude, ChatGPT 실측 공통): 질문/답변 턴마다 붙는 고유 UUID
 const TURN_KEY_ATTR = 'data-turn-key';
@@ -52,7 +53,9 @@ const SITES = {
     // waitMs는 첫 휠 신호부터 잼 (실측 1.4초의 약 1.8배)
     topLoad: { wheel: true, waitMs: 2500, maxMs: 40000 },
     // 이전 메시지를 아예 안 받아온 상태라 위쪽 빈 공간으로 판정할 수 없음 (실측: 11개 중 5개만, 빈 공간 없음)
-    moreAbove: 'untilLoaded'
+    moreAbove: 'untilLoaded',
+    // 답변 중에 보낸 질문은 앞 질문과 같은 턴에 들어감 (실측: 턴 4개에 질문 6개)
+    multiQuestionTurns: true
   },
   claude: {
     match: h => h.includes('claude.ai'),
@@ -565,6 +568,19 @@ class AicusNavigator {
     return row ? row.getAttribute(TURN_KEY_ATTR) : null;
   }
 
+  // 질문 키: 턴 키 + 턴 안 순서. ChatGPT는 답변 중에 보낸 질문이 앞 질문과 같은 턴에 들어감
+  // (실측: 턴 4개에 질문 6개, 턴 하나에 질문 2개). 첫 질문은 턴 키 그대로 두어 저장된 별표와 호환
+  // multiQuestionTurns 설정이 있는 사이트만 해당, 나머지는 턴 키 그대로
+  getQuestionKey(el) {
+    const site = this.adapter.site;
+    if (!site?.multiQuestionTurns) return this.getTurnKey(el);
+    const row = el.closest(`[${TURN_KEY_ATTR}]`);
+    if (!row) return null;
+    const key = row.getAttribute(TURN_KEY_ATTR);
+    const index = [...row.querySelectorAll(site.userMessage)].indexOf(el);
+    return index > 0 ? `${key}#${index}` : key;
+  }
+
   // 지금 그려져 있는 대화 턴(질문+답변, 바깥쪽 것만). Claude/ChatGPT에서 측정 확인
   getRenderedTurns() {
     return [...document.querySelectorAll(`[${TURN_KEY_ATTR}]`)]
@@ -659,7 +675,7 @@ class AicusNavigator {
     const findRenamedKey = this.adapter.site?.findRenamedKey;
 
     userMessages.forEach(el => {
-      const key = this.getTurnKey(el);
+      const key = this.getQuestionKey(el);
       if (!key) return;
       const text = this.adapter.extractText(el);
       if (!text || !this.isValidQuestion(text)) return;
@@ -667,7 +683,7 @@ class AicusNavigator {
       // 키가 바뀌는 사이트(ChatGPT)만: 새 질문으로 추가하지 않고 기존 항목의 키만 교체
       // 처음 보는 키일 때만 실행되므로 평소 스캔 비용은 늘지 않음
       if (findRenamedKey && this.questionMap.size > 0 && !this.questionMap.has(key)) {
-        if (!renderedKeys) renderedKeys = new Set(userMessages.map(m => this.getTurnKey(m)));
+        if (!renderedKeys) renderedKeys = new Set(userMessages.map(m => this.getQuestionKey(m)));
         const candidates = this.questionOrder
           .filter(k => !renderedKeys.has(k))
           .map(k => this.questionMap.get(k))
@@ -2004,7 +2020,7 @@ class AicusNavigator {
       return;
     }
 
-    const findLive = () => this.adapter.getUserMessages().find(el => this.getTurnKey(el) === question.key);
+    const findLive = () => this.adapter.getUserMessages().find(el => this.getQuestionKey(el) === question.key);
 
     // smooth: 이미 렌더된 질문으로 갈 때 / instant: 한 화면씩 찾아온 뒤 (애니메이션이 겹쳐 버벅이지 않도록)
     const scrollAndSettle = (el, behavior = 'smooth') => {
@@ -2062,7 +2078,7 @@ class AicusNavigator {
       // 렌더된 질문 중 목록에서 가장 앞선 것 기준으로 방향 결정
       // (Claude는 마지막 질문을 항상 렌더해 두므로 최댓값이 아니라 최솟값을 기준으로 삼는다)
       const renderedIdx = this.adapter.getUserMessages()
-        .map(m => this.questionOrder.indexOf(this.getTurnKey(m)))
+        .map(m => this.questionOrder.indexOf(this.getQuestionKey(m)))
         .filter(i => i >= 0);
       const minIdx = renderedIdx.length ? Math.min(...renderedIdx) : -1;
       const dir = minIdx === -1 || targetIdx < minIdx ? -1 : 1;
