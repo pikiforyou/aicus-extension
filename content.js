@@ -170,6 +170,115 @@ function judgeEmptyList(s) {
 const EMPTY_CHECK_DELAYS = [3000, 6000, 12000, 24000];
 const EMPTY_CHECK_CONFIRM_MS = 3000;
 
+// ===== 1-0-1. 고장 시 질문 선택자 후보 (구조만, 추천일 뿐 자동 적용하지 않음) =====
+// 텍스트, id, aria-*, title, href, src 등은 보지 않음. 이름은 영문 소문자, -, _ 만 통과 (숫자·공백이 있으면 버림)
+// 보고 Worker(report.js)와 같은 규칙
+const CANDIDATE_NAME_RE = /^[a-z][a-z_-]{0,40}$/;
+const CANDIDATE_TAG_RE = /^[a-z][a-z0-9-]{0,30}$/;
+// 값까지 볼 수 있는 구조 속성 (그 외 속성은 이름만)
+const CANDIDATE_VALUE_ATTRS = ['data-testid', 'data-message-author-role', 'data-conversation-role', 'data-turn', 'role'];
+const CANDIDATE_SKIP_ATTRS = new Set(['id', 'class', 'style', 'title', 'href', 'src', 'srcset', 'alt',
+  'placeholder', 'value', 'name', 'for', 'tabindex', 'dir', 'lang', 'hidden', TURN_KEY_ATTR]);
+const CANDIDATE_SKIP_TAGS = new Set(['script', 'style', 'svg', 'path', 'img', 'picture', 'source', 'video',
+  'canvas', 'iframe', 'button', 'input', 'textarea', 'br', 'hr', 'link', 'meta']);
+const CANDIDATE_HINT_RE = /user|human|query|prompt|request/;
+const CANDIDATE_MAX_SCAN = 4000;
+const CANDIDATE_MAX = 5;
+
+const countBucket = n => (n === 0 ? '0' : n === 1 ? '1' : '2+');
+
+// 기존 선택자에 쓰인 속성 이름과 클래스 이름
+function selectorNames(selector) {
+  return {
+    attrs: [...selector.matchAll(/\[([a-zA-Z_-]+)/g)].map(m => m[1].toLowerCase()).filter(n => CANDIDATE_NAME_RE.test(n)),
+    classes: [...selector.matchAll(/\.([a-zA-Z_-]+)/g)].map(m => m[1]).filter(n => CANDIDATE_NAME_RE.test(n))
+  };
+}
+
+// 요소 → { tag, attrs, values, classes } (구조 정보만)
+function describeElement(el) {
+  const tag = el.tagName.toLowerCase();
+  const attrs = [];
+  const values = {};
+  for (const { name, value } of el.attributes) {
+    if (CANDIDATE_SKIP_ATTRS.has(name) || name.startsWith('aria-') || !CANDIDATE_NAME_RE.test(name)) continue;
+    attrs.push(name);
+    if (CANDIDATE_VALUE_ATTRS.includes(name) && CANDIDATE_NAME_RE.test(value)) values[name] = value;
+  }
+  const classes = [...el.classList].filter(c => CANDIDATE_NAME_RE.test(c)).sort().slice(0, 6);
+  return { tag, attrs: attrs.sort().slice(0, 8), values, classes };
+}
+
+// roots 안(답변 요소 안은 제외)에서 같은 모양 요소끼리 묶어 점수를 매김
+// 점수: 2개 이상 20 / 보이는 요소 15 / 이름에 user·query 등 30 / 기존 선택자와 이름 겹침 20 / 개수 = 질문 턴 수 15
+function collectCandidates({ roots, excludeSelector, oldSelector, expected }) {
+  const old = selectorNames(oldSelector || '');
+  const groups = new Map();
+  let scanned = 0;
+  outer:
+  for (const root of roots) {
+    for (const el of root.querySelectorAll('*')) {
+      if (++scanned > CANDIDATE_MAX_SCAN) break outer;
+      const tag = el.tagName.toLowerCase();
+      if (CANDIDATE_SKIP_TAGS.has(tag) || !CANDIDATE_TAG_RE.test(tag)) continue;
+      if (excludeSelector && el.closest(excludeSelector)) continue;
+      const d = describeElement(el);
+      if (!d.attrs.length && !d.classes.length) continue;
+      // 글이 들어 있는 요소만 (내용은 읽지 않고 비었는지만 확인)
+      if (!el.textContent.trim()) continue;
+      const sig = JSON.stringify(d);
+      let g = groups.get(sig);
+      if (!g) groups.set(sig, g = { ...d, n: 0, visible: 0 });
+      g.n += 1;
+      if (el.checkVisibility()) g.visible += 1;
+    }
+  }
+
+  const scored = [...groups.values()].map(g => {
+    const names = [...g.attrs, ...Object.values(g.values), ...g.classes].join(' ');
+    const sharesOld = g.attrs.some(a => old.attrs.includes(a)) ||
+      g.classes.some(c => c.length >= 4 && old.classes.some(o => o.includes(c) || c.includes(o)));
+    let score = 0;
+    if (g.n >= 2) score += 20;
+    if (g.visible > 0) score += 15;
+    if (CANDIDATE_HINT_RE.test(names)) score += 30;
+    if (sharesOld) score += 20;
+    if (expected > 0 && g.n === expected) score += 15;
+    return { g, score };
+  });
+  scored.sort((a, b) => b.score - a.score || Math.abs(a.g.n - expected) - Math.abs(b.g.n - expected));
+  return scored.slice(0, CANDIDATE_MAX).map(({ g, score }) => ({
+    tag: g.tag, attrs: g.attrs, values: g.values, classes: g.classes, count: countBucket(g.n), score
+  }));
+}
+
+// 원인 힌트: 기존 선택자의 속성/클래스가 아직 있는지, 그 속성에 지금 보이는 값, 질문 턴 바로 아래 요소 모양
+function collectSelectorHints({ oldSelector, questionTurns }) {
+  const old = selectorNames(oldSelector || '');
+  const oldAttrs = old.attrs.map(name => {
+    const els = document.querySelectorAll(`[${name}]`);
+    // 질문 턴 안의 값을 먼저 (문서 순서대로면 사이드바 값만 채워짐, 실측 Claude)
+    const inTurns = questionTurns.flatMap(t => [...t.querySelectorAll(`[${name}]`)]);
+    const values = [...new Set([...inTurns, ...els].map(el => el.getAttribute(name)).filter(v => CANDIDATE_NAME_RE.test(v)))].slice(0, 5);
+    return { name, count: countBucket(els.length), values };
+  });
+  const oldClasses = old.classes.map(name => ({ name, count: countBucket(document.getElementsByClassName(name).length) }));
+  const seen = new Set();
+  const turnChildren = [];
+  for (const turn of questionTurns.slice(0, 3)) {
+    for (const child of turn.children) {
+      const tag = child.tagName.toLowerCase();
+      if (!CANDIDATE_TAG_RE.test(tag)) continue;
+      const { attrs } = describeElement(child);
+      const sig = tag + ':' + attrs.join(',');
+      if (seen.has(sig) || turnChildren.length >= 8) continue;
+      seen.add(sig);
+      turnChildren.push({ tag, attrs });
+    }
+  }
+  return { oldAttrs, oldClasses, turnChildren };
+}
+
 // ===== 1-1. 사이트 어댑터: SITES 설정을 읽어 동작 =====
 class ChatSiteAdapter {
   constructor() {
@@ -610,6 +719,24 @@ class AicusNavigator {
     };
   }
 
+  // 고장 확정 시 한 번만: 질문 선택자 후보와 원인 힌트 (구조 정보만)
+  collectBrokenDetails() {
+    const site = this.adapter.site;
+    if (!site) return { candidates: [], hints: null };
+    const turns = site.turns ? this.getRenderedTurns() : [];
+    const questionTurns = site.assistantMessage ? turns.filter(t => !t.matches(site.assistantMessage)) : turns;
+    const roots = turns.length ? turns : [document.querySelector('main') || document.body];
+    return {
+      candidates: collectCandidates({
+        roots,
+        excludeSelector: site.assistantMessage || null,
+        oldSelector: site.userMessage,
+        expected: this.countEvidence() ?? 0
+      }),
+      hints: collectSelectorHints({ oldSelector: site.userMessage, questionTurns })
+    };
+  }
+
   startEmptyCheck() {
     const url = window.location.href;
     if (this.emptyCheck || this.emptyCheckDoneUrl === url) return;
@@ -642,8 +769,10 @@ class AicusNavigator {
 
     if (kind && kind === check.last) {
       // 같은 판정 연속 2번 → 확정 (안내·전송은 다음 단계에서 이 값을 사용)
-      this.brokenState = { url: check.url, kind, state };
+      this.brokenState = { url: check.url, kind, state, ...this.collectBrokenDetails() };
       debugLog('broken', { kind, ...state });
+      debugLog('candidates', this.brokenState.candidates);
+      debugLog('hints', this.brokenState.hints);
       this.finishEmptyCheck();
       // 빈 목록 자리에 안내문 표시 (finish 후라 판정을 다시 시작하지 않음)
       this.updateQuestionsList();
