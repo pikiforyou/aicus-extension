@@ -2084,6 +2084,14 @@ class AicusNavigator {
         const live = findLive();
         const s = this.findScroller(live || el);
         const fromBottom = Math.round(s.scrollHeight - s.scrollTop - s.clientHeight);
+        debugLog('jump settle', {
+          idx: this.questionOrder.indexOf(question.key),
+          live: !!live,
+          top: live ? Math.round(live.getBoundingClientRect().top) : null,
+          fromBottom,
+          attempt,
+          behavior
+        });
         // 맨 아래로 끌려 돌아감: 목표가 안 보이는데 맨 아래에 있음 → 휠 신호부터 다시 시도
         // 끌어내리는 도중에 다시 가면 또 밀려나므로(실측: 한 화면씩 8번 찾음) 잠깐 기다린 뒤 시도
         if (site?.wheelBeforeJump && attempt < 2 && fromBottom < 5) {
@@ -2117,6 +2125,13 @@ class AicusNavigator {
     if (site?.wheelBeforeJump) releasePin(getScroller());
 
     const live = findLive();
+    debugLog('jump', {
+      idx: this.questionOrder.indexOf(question.key),
+      list: this.questionOrder.length,
+      live: !!live,
+      hasY: question.y != null,
+      attempt
+    });
     if (live) {
       scrollAndSettle(live);
       return;
@@ -2133,6 +2148,7 @@ class AicusNavigator {
     const targetY = site?.positionFromBottom && pos.fromBottom != null
       ? scroller.scrollHeight - pos.fromBottom
       : pos.y;
+    debugLog('jump target', { height: Math.round(scroller.scrollHeight), y: pos.y, targetY: targetY != null ? Math.round(targetY) : null });
     if (targetY != null) {
       this.jumpScroll(scroller, Math.max(0, targetY - scroller.clientHeight / 2));
     }
@@ -2148,7 +2164,10 @@ class AicusNavigator {
         scrollAndSettle(el, 'instant');
         return;
       }
-      if (++tries > maxTries) return;
+      if (++tries > maxTries) {
+        debugLog('jump gave up', { idx: targetIdx, tries });
+        return;
+      }
 
       // 렌더된 질문 중 목록에서 가장 앞선 것 기준으로 방향 결정
       // (Claude는 마지막 질문을 항상 렌더해 두므로 최댓값이 아니라 최솟값을 기준으로 삼는다)
@@ -2157,6 +2176,7 @@ class AicusNavigator {
         .filter(i => i >= 0);
       const minIdx = renderedIdx.length ? Math.min(...renderedIdx) : -1;
       const dir = minIdx === -1 || targetIdx < minIdx ? -1 : 1;
+      debugLog('jump step', { tries, target: targetIdx, minIdx, dir });
       releasePin(scroller);
       this.jumpScroll(scroller, scroller.scrollTop + dir * stepSize);
       setTimeout(step, 150);
