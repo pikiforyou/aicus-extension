@@ -650,6 +650,9 @@ class AicusNavigator {
     this.starsEnabled = false;
     this.restoreStarsEnabled();
 
+    // 오류 정보 보내기 동의 (확장 service worker에 저장): undefined 아직 모름 / null 묻지 않음 / 'granted' / 'declined'
+    this.reportConsent = undefined;
+
     // 어댑터 초기화
     this.adapter = new ChatSiteAdapter();
     
@@ -661,7 +664,8 @@ class AicusNavigator {
     this.setupMutationObserver();
     this.scanForQuestions();
     this.show();
-    
+    this.loadReportConsent();
+
     // 다크모드 변경 감지
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     mediaQuery.addEventListener('change', () => this.updateTheme());
@@ -1124,11 +1128,32 @@ class AicusNavigator {
       // 고장으로 확정된 대화: 빈 목록 문구 대신 안내 (팝업·배지 없이 목록 자리에만)
       if (this.brokenState && this.brokenState.url === window.location.href) {
         content.innerHTML = `
-          <div class="empty-state">
+          <div class="empty-state broken-notice">
             <div>⚠ 이 사이트 화면이 바뀌어<br>질문을 찾지 못하고 있어요.</div>
             <div class="empty-sub">업데이트로 고칠게요. 조금만 기다려 주세요.</div>
           </div>
+          ${this.reportConsent === null ? `
+          <div class="report-card">
+            <div>오류 정보를 보내 주시면 더 빨리 고칠 수 있어요.</div>
+            <div class="report-card-sub">질문이나 대화 내용은 보내지 않고,<br>어느 사이트의 어떤 부분이 안 되는지만 보내요.</div>
+            <details class="report-card-detail">
+              <summary>보내는 항목</summary>
+              사이트 이름, 오류 종류, 확장 버전, 질문·답변 개수(0/1/2개 이상),
+              질문 위치를 찾는 데 쓰는 페이지 구조 이름(태그·속성·클래스)
+              <div class="report-card-note">* 개인정보 등 다른 내용은 절대 보내지 않아요.</div>
+            </details>
+            <div class="report-card-btns">
+              <button class="report-yes">보내기</button>
+              <button class="report-no">괜찮아요</button>
+            </div>
+            <div class="report-card-sub">설정(⚙)에서 언제든 바꿀 수 있어요.</div>
+          </div>` : ''}
         `;
+        content.querySelector('.report-yes')?.addEventListener('click', () => this.setReportConsent('granted'));
+        content.querySelector('.report-no')?.addEventListener('click', () => this.setReportConsent('declined'));
+        // 패널이 작으면 안내문·카드가 잘리므로 넘칠 때 스크롤되게 (패널 크기는 바꾸지 않음)
+        this.checkScrollNeed();
+        content.querySelector('.report-card-detail')?.addEventListener('toggle', () => this.checkScrollNeed());
         return;
       }
 
@@ -1618,6 +1643,145 @@ class AicusNavigator {
         color: #e2e8f0;
       }
 
+      /* 오류 정보 설정: 커피 항목처럼 구분선 위, 설명은 마우스를 올렸을 때만 */
+      .report-section {
+        margin-top: 8px;
+        padding: 6px 8px;
+        line-height: 1.5;
+        border-top: 1px solid var(--border-color);
+        border-radius: 4px;
+      }
+
+      .dark .report-section {
+        border-top-color: var(--border-color-dark);
+      }
+
+      .report-section:hover {
+        background: var(--hover-bg);
+      }
+
+      .dark .report-section:hover {
+        background: var(--hover-bg-dark);
+      }
+
+      .report-setting {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: #333;
+        cursor: pointer;
+      }
+
+      .dark .report-setting {
+        color: #e2e8f0;
+      }
+
+      .report-toggle {
+        accent-color: var(--accent-color);
+        width: 13px;
+        height: 13px;
+        margin: 0;
+        flex-shrink: 0;
+        cursor: pointer;
+      }
+
+      /* 꺼짐 상태 테두리만 진한 회색 (켜짐은 기본 모양 유지) */
+      .report-toggle:not(:checked) {
+        -webkit-appearance: none;
+        appearance: none;
+        border: 1px solid #c4c4c4;
+        border-radius: 3px;
+        background: transparent;
+      }
+
+      .dark .report-toggle:not(:checked) {
+        border-color: #6b7280;
+      }
+
+      .report-setting-sub {
+        max-height: 0;
+        overflow: hidden;
+        opacity: 0;
+        margin-left: 19px;
+        font-size: 10px;
+        color: #666;
+        transition: all 0.3s ease;
+      }
+
+      .dark .report-setting-sub {
+        color: #a0a0a0;
+      }
+
+      .report-section:hover .report-setting-sub {
+        max-height: 40px;
+        opacity: 1;
+        margin-top: 4px;
+      }
+
+      .report-card {
+        margin: 0 12px 12px;
+        padding: 12px;
+        border-radius: 10px;
+        border: 1px solid var(--border-color);
+        font-size: 12px;
+        color: #555;
+        text-align: center;
+      }
+
+      .dark .report-card {
+        border-color: var(--border-color-dark);
+        color: #cbd5e1;
+      }
+
+      .report-card-sub {
+        margin-top: 6px;
+        font-size: 11px;
+        color: #888;
+      }
+
+      .report-card-detail {
+        margin-top: 6px;
+        font-size: 11px;
+        color: #888;
+        text-align: left;
+      }
+
+      .broken-notice {
+        padding: 16px 16px 12px;
+      }
+
+      .report-card-note {
+        margin-top: 4px;
+      }
+
+      .report-card-detail summary {
+        cursor: pointer;
+        text-align: center;
+      }
+
+      .report-card-btns {
+        display: flex;
+        gap: 8px;
+        justify-content: center;
+        margin-top: 10px;
+      }
+
+      .report-card-btns button {
+        padding: 6px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--accent-color);
+        font-size: 12px;
+        cursor: pointer;
+        background: transparent;
+        color: inherit;
+      }
+
+      .report-card-btns .report-yes {
+        background: var(--accent-color);
+        color: #fff;
+      }
+
       .color-palette {
         display: grid;
         grid-template-columns: repeat(6, 1fr);
@@ -1797,6 +1961,13 @@ class AicusNavigator {
       <div class="settings-panel">
         <div class="settings-title">테마 색상</div>
         <div class="color-palette"></div>
+        <div class="report-section">
+          <label class="report-setting">
+            <input type="checkbox" class="report-toggle" disabled>
+            <span>오류 정보 개발자에게 보내기</span>
+          </label>
+          <div class="report-setting-sub">질문을 못 찾을 때만, 질문·대화 내용 없이 오류 정보만 보내요.</div>
+        </div>
         <div class="coffee-section">
           <span class="coffee-emoji">☕</span>
           <span class="coffee-text">개발자에게 커피 한잔 사주기!</span>
@@ -1828,7 +1999,11 @@ class AicusNavigator {
     });
     this.updateColorPalette();
     this.applyColorScheme();
-    
+    navigator.querySelector('.report-toggle').addEventListener('change', (e) => {
+      this.setReportConsent(e.target.checked ? 'granted' : 'declined');
+    });
+    this.updateReportToggle();
+
     setTimeout(() => this.updateContentHeight(), 0);
   }
 
@@ -2598,6 +2773,40 @@ class AicusNavigator {
     } catch (e) {
       // 저장 실패(용량 초과 등): 이번 화면에서만 적용
     }
+  }
+
+  // ----- 오류 정보 보내기 동의 -----
+  // 확장 service worker와 메시지 (확장을 새로고침해 연결이 끊긴 탭 등 실패하면 null)
+  async sendToBackground(msg) {
+    try {
+      const res = await chrome.runtime.sendMessage(msg);
+      return res && res.ok ? res : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async loadReportConsent() {
+    const res = await this.sendToBackground({ type: 'aicus:getConsent' });
+    // 못 읽으면 undefined 유지 → 동의 카드를 띄우지 않음
+    if (res) this.reportConsent = res.consent;
+    this.updateReportToggle();
+    if (this.brokenState) this.updateQuestionsList();
+  }
+
+  async setReportConsent(value) {
+    const res = await this.sendToBackground({ type: 'aicus:setConsent', value });
+    if (res) this.reportConsent = res.consent;
+    debugLog('consent', { value, saved: !!res });
+    this.updateReportToggle();
+    if (this.brokenState) this.updateQuestionsList();
+  }
+
+  updateReportToggle() {
+    const toggle = this.shadowRoot?.querySelector('.report-toggle');
+    if (!toggle) return;
+    toggle.checked = this.reportConsent === 'granted';
+    toggle.disabled = this.reportConsent === undefined;
   }
 
   restoreStarsEnabled() {
