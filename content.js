@@ -156,6 +156,20 @@ const SITES = {
   }
 };
 
+// ===== 1-0. 질문 목록이 비었을 때 고장 판정 (순수 함수) =====
+// s: { raw: 질문 요소 수, valid: 쓸 수 있는 질문 수, evidence: 질문이 있어야 할 증거 수(없으면 null), evidenceMin }
+// 'extract': 질문 요소는 있는데 텍스트를 못 뽑음 / 'selector': 질문 요소가 없는데 질문 턴은 그려져 있음 / null: 보류
+// 새 대화, 로딩 중, 이미지만 보낸 대화는 null (오탐 방지가 우선)
+function judgeEmptyList(s) {
+  if (s.raw >= 2 && s.valid === 0) return 'extract';
+  if (s.raw === 0 && s.evidence != null && s.evidenceMin != null && s.evidence >= s.evidenceMin) return 'selector';
+  return null;
+}
+
+// 판정 간격: 보류면 3 → 6 → 12 → 24초 뒤 다시 보고 끝 / 판정이 나오면 3초 뒤 한 번 더 같은지 확인
+const EMPTY_CHECK_DELAYS = [3000, 6000, 12000, 24000];
+const EMPTY_CHECK_CONFIRM_MS = 3000;
+
 // ===== 1-1. 사이트 어댑터: SITES 설정을 읽어 동작 =====
 class ChatSiteAdapter {
   constructor() {
@@ -576,6 +590,92 @@ class AicusNavigator {
     return site.countEvidence({ turns: site.turns ? this.getRenderedTurns() : [] });
   }
 
+  // ----- 질문 목록이 비었을 때 고장 판정 -----
+  // 목록이 0개로 그려질 때 시작, 질문이 잡히거나 대화가 바뀌거나 패널이 닫히면 중단
+  // 대화(주소)마다 한 번만: 확정(brokenState)되거나 끝까지 보류면 같은 주소에서 다시 시작하지 않음
+
+  // 판정에 쓰는 개수 (개수만, 텍스트 없음)
+  collectEmptyState() {
+    const site = this.adapter.site;
+    const userMessages = this.adapter.getUserMessages();
+    const valid = userMessages.filter(el => this.isValidQuestion(this.adapter.extractText(el))).length;
+    return {
+      raw: site ? document.querySelectorAll(site.userMessage).length : 0,
+      visible: userMessages.length,
+      valid,
+      turns: this.getRenderedTurns().length,
+      answers: site?.assistantMessage ? document.querySelectorAll(site.assistantMessage).length : 0,
+      evidence: this.countEvidence(),
+      evidenceMin: site?.evidenceMin ?? null
+    };
+  }
+
+  startEmptyCheck() {
+    const url = window.location.href;
+    if (this.emptyCheck || this.emptyCheckDoneUrl === url) return;
+    this.emptyCheck = { url, step: 0, last: null, timer: null };
+    this.scheduleEmptyCheck(EMPTY_CHECK_DELAYS[0]);
+  }
+
+  scheduleEmptyCheck(ms) {
+    clearTimeout(this.emptyCheck.timer);
+    this.emptyCheck.timer = setTimeout(() => this.runEmptyCheck(), ms);
+  }
+
+  runEmptyCheck() {
+    const check = this.emptyCheck;
+    if (!check) return;
+    if (window.location.href !== check.url || this.questions.length > 0) {
+      this.resetEmptyCheck();
+      return;
+    }
+    // 전체 불러오기 중 / 탭이 가려짐: 이번 차례는 세지 않고 미룸
+    if (this.isLoadingAll || document.hidden) {
+      this.scheduleEmptyCheck(EMPTY_CHECK_CONFIRM_MS);
+      return;
+    }
+
+    // 판정에 쓰는 개수는 raw/visible이 다를 수 있어 visible 기준 (ChatGPT는 숨긴 이전 대화 질문이 raw에 섞임)
+    const state = this.collectEmptyState();
+    const kind = judgeEmptyList({ ...state, raw: state.visible });
+    debugLog('empty check', { step: check.step, kind, ...state });
+
+    if (kind && kind === check.last) {
+      // 같은 판정 연속 2번 → 확정 (안내·전송은 다음 단계에서 이 값을 사용)
+      this.brokenState = { url: check.url, kind, state };
+      debugLog('broken', { kind, ...state });
+      this.finishEmptyCheck();
+      return;
+    }
+    check.last = kind;
+    if (kind) {
+      this.scheduleEmptyCheck(EMPTY_CHECK_CONFIRM_MS);
+      return;
+    }
+    check.step += 1;
+    if (check.step >= EMPTY_CHECK_DELAYS.length) {
+      debugLog('empty check done', { kind: null });
+      this.finishEmptyCheck();
+      return;
+    }
+    this.scheduleEmptyCheck(EMPTY_CHECK_DELAYS[check.step]);
+  }
+
+  // 이 주소에서는 더 검사하지 않음 (판정 결과 brokenState는 유지)
+  finishEmptyCheck() {
+    if (this.emptyCheck) clearTimeout(this.emptyCheck.timer);
+    this.emptyCheckDoneUrl = this.emptyCheck?.url ?? null;
+    this.emptyCheck = null;
+  }
+
+  // 중단하고 판정 결과도 지움 (질문이 잡힘 / 대화 바뀜 / 패널 닫힘)
+  resetEmptyCheck() {
+    if (this.emptyCheck) clearTimeout(this.emptyCheck.timer);
+    this.emptyCheck = null;
+    this.emptyCheckDoneUrl = null;
+    this.brokenState = null;
+  }
+
   scanForQuestions() {
     let userMessages = this.adapter.getUserMessages();
     this.debugDomState('scan');
@@ -695,6 +795,7 @@ class AicusNavigator {
       this.questionOrder = cached ? [...cached.order] : [];
       this.questionMapUrl = window.location.href;
       this.scroller = null;
+      this.resetEmptyCheck();
       return true;
     }
     return false;
@@ -887,6 +988,7 @@ class AicusNavigator {
       if (AICUS_DEBUG) {
         debugLog('empty', { ms: Math.round(performance.now() - (this.navAt || 0)), kind: hasQuestions ? 'searching' : offscreenOnly ? 'offscreen' : 'notfound' });
       }
+      this.startEmptyCheck();
 
       content.innerHTML = `
         <div class="empty-state">
@@ -896,6 +998,9 @@ class AicusNavigator {
       `;
       return;
     }
+
+    // 질문이 잡히면 고장 판정 중단·해제
+    this.resetEmptyCheck();
 
     const conv = this.getConversationId();
     const questionsHTML = this.questions.map(question => {
@@ -2570,6 +2675,7 @@ createDonationModal() {
   }
 
   destroy() {
+    this.resetEmptyCheck();
     if (this.observer) {
       this.observer.stop();
     }
