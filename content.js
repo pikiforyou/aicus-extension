@@ -777,6 +777,7 @@ class AicusNavigator {
       debugLog('broken', { kind, ...state });
       debugLog('candidates', this.brokenState.candidates);
       debugLog('hints', this.brokenState.hints);
+      this.maybeSendReport();
       this.finishEmptyCheck();
       // 빈 목록 자리에 안내문 표시 (finish 후라 판정을 다시 시작하지 않음)
       this.updateQuestionsList();
@@ -1131,6 +1132,8 @@ class AicusNavigator {
           <div class="empty-state broken-notice">
             <div>⚠ 이 사이트 화면이 바뀌어<br>질문을 찾지 못하고 있어요.</div>
             <div class="empty-sub">업데이트로 고칠게요. 조금만 기다려 주세요.</div>
+            ${['sent', 'duplicate', 'already'].includes(this.brokenState.reportStatus)
+              ? '<div class="empty-sub">오류 정보를 개발자에게 보냈어요. 고마워요!</div>' : ''}
           </div>
           ${this.reportConsent === null ? `
           <div class="report-card">
@@ -2807,6 +2810,7 @@ class AicusNavigator {
     if (res) this.reportConsent = res.consent;
     this.updateReportToggle();
     if (this.brokenState) this.updateQuestionsList();
+    this.maybeSendReport();
   }
 
   async setReportConsent(value) {
@@ -2815,6 +2819,38 @@ class AicusNavigator {
     debugLog('consent', { value, saved: !!res });
     this.updateReportToggle();
     if (this.brokenState) this.updateQuestionsList();
+    this.maybeSendReport();
+  }
+
+  // 동의했고 이 대화에서 고장이 확정됐으면 한 번만 보고 (보낼지 최종 판단과 하루 1번 제한은 background에서)
+  async maybeSendReport() {
+    const broken = this.brokenState;
+    if (!broken || broken.reportStatus || this.reportConsent !== 'granted') return;
+    if (broken.url !== window.location.href) return;
+    const site = this.adapter.site;
+    const s = broken.state;
+    const report = {
+      site: this.adapter.siteId,
+      kind: broken.kind,
+      selectorVersion: site.selectorVersion,
+      counts: {
+        raw: countBucket(s.raw),
+        visible: countBucket(s.visible),
+        valid: countBucket(s.valid),
+        turns: countBucket(s.turns),
+        answers: countBucket(s.answers)
+      },
+      candidates: broken.candidates || [],
+      hints: broken.hints || undefined
+    };
+    if (this.adapter.siteId === 'gemini') report.geminiRoot = !!document.querySelector('main');
+    broken.reportStatus = 'pending';
+    const res = await this.sendToBackground({ type: 'aicus:report', report });
+    const status = res ? res.status : 'failed';
+    debugLog('report', { status });
+    // 보냄/이미 보냄만 기록. 실패·동의 없음은 비워 두어 다음 동의 변경 때 다시 시도
+    broken.reportStatus = ['sent', 'duplicate', 'already'].includes(status) ? status : null;
+    if (this.brokenState === broken) this.updateQuestionsList();
   }
 
   updateReportToggle() {
