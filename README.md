@@ -71,6 +71,7 @@ Claude·ChatGPT는 긴 대화에서 화면 밖 메시지를 숨겨 둡니다. �
 aicus-extension/
 ├─ manifest.json      # MV3 설정 (권한: activeTab)
 ├─ content.js         # 질문 수집, 패널 UI, 전체 질문 불러오기
+├─ background.js      # 오류 정보 보내기 동의 저장과 전송 (동의한 경우만)
 ├─ popup.html / .js   # 툴바 팝업
 ├─ icons/             # 확장 아이콘
 ├─ docs/              # 후원 QR 이미지 (확장에 포함)
@@ -89,11 +90,17 @@ aicus-extension/
 
 ## 개인정보 & 데이터 처리
 - 이 확장 프로그램은 **사용자 데이터를 수집하지 않습니다.**
-- 질문 목록은 브라우저 메모리 안에서만 처리되며, **외부 서버로 아무것도 전송하지 않습니다.**
+- 질문 목록은 브라우저 메모리 안에서만 처리되며, **질문·대화 내용은 외부로 보내지 않습니다.**
+- **오류 정보 보내기 (동의한 경우에만)**: 사이트 화면이 바뀌어 질문을 못 찾는 등 오류 제출이 필요할 때, 사용자가 동의한 경우에만 오류 정보를 개발자에게 보냅니다. 받은 정보는 고치는 데만 쓰고 확인 후 즉시 삭제합니다.
+  - 보내는 항목: 사이트 이름, 오류 종류, 확장 버전, 개수(0/1/2개 이상), 페이지 구조 이름(태그·속성·클래스)
+  - 질문·대화 내용, 대화 주소, 계정 정보는 보내지 않습니다.
+  - 경로: Cloudflare Workers → Resend(메일 발송) → 개발자 메일. 서버에는 중복 방지 표시만 2일간 남고, IP는 저장하지 않습니다.
+  - 끄기: 패널 설정(⚙)에서 "오류 정보 개발자에게 보내기" 체크 해제
 - 해당 사이트의 브라우저 저장소(localStorage)에는 아래 설정만 저장됩니다.
   - 고른 테마 색상, 즐겨찾기 켜짐/꺼짐
   - 별표: 대화 주소 경로와 질문 식별자(ID 또는 짧은 해시)만 저장하며, **질문 내용은 저장하지 않습니다.**
 - 저장된 값은 내 브라우저에만 있고, 사이트 데이터를 지우면 함께 사라집니다.
+- 자세한 내용: [개인정보처리방침](privacy-policy.md)
 
 ---
 
@@ -154,11 +161,17 @@ Tap ☆ in the header to turn on favorites, then star any question. Stars stay a
 ![Supported sites](assets/readme/en/5-sites.png)
 
 ## Privacy
-- Aicus **does not collect any user data** and **sends nothing to external servers.**
+- Aicus **does not collect any user data**, and **your questions and chats never leave your browser.**
+- **Error report (only with your consent)**: when an error needs to be reported, such as a site change that stops Aicus from finding your questions, error information is sent to the developer only if you agree. It is used only for the fix and deleted right after review.
+  - Sent: site name, error type, extension version, counts (0/1/2+), page structure names (tags, attributes, classes)
+  - Never sent: question or chat text, conversation URLs, account details
+  - Path: Cloudflare Workers → Resend (email) → developer. The server keeps only a duplicate-check marker for 2 days; IPs are not stored.
+  - Turn off: uncheck "오류 정보 개발자에게 보내기" in the panel settings (⚙)
 - Only these settings are saved in the site's browser storage (localStorage):
   - your theme color and whether favorites are on
   - stars: the conversation path and a question identifier (ID or short hash) only — **question text is never stored**
 - Saved values stay in your browser and are removed when you clear the site's data.
+- Details: [Privacy Policy](privacy-policy.md)
 
 ## Contact
 pikiforyou@gmail.com
