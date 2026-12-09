@@ -25,6 +25,15 @@ const debugLog = (label, data) => {
 //                   { wheel: 위로 휠 신호 보낼지, waitMs: 변화 기다리는 시간, maxMs: 맨 위 단계 최대 시간 }
 //   moreAbove:      (선택) "전체 질문을 보려면 ⇅" 안내를 띄울 조건
 //                   'gap'(기본): 위쪽에 빈 공간(가상화로 빠진 턴)이 보이면 / 'untilLoaded': 전체 불러오기 전까지 항상
+//   wheelBeforeJump: (선택) 질문으로 이동하기 직전에 위로 휠 신호를 보낼지 (사이트가 화면을 맨 아래에 붙잡아 둘 때)
+//                   맨 아래로 끌려 돌아가면 휠 신호와 이동을 최대 2번 다시 시도
+//   multiQuestionTurns: (선택) 한 턴에 질문이 여러 개 들어갈 수 있는지 → 질문 키에 턴 안 순서를 붙임
+//   assistantMessage: 답변 요소 선택자 (실측값)
+//   countEvidence({ turns }): 질문이 있어야 할 증거 개수. 질문이 0개인데 이 값이 evidenceMin 이상이면 질문 선택자 고장으로 봄
+//                   turns: 지금 그려진 바깥쪽 턴(보이는 것만). 이미지 질문처럼 글 질문이 없을 수 있는 경우는 빼고 셈
+//   evidenceMin:    위 증거의 최소 개수 (오탐 방지)
+//   smoothJumpMaxScreens: (선택) 질문이 화면 높이의 몇 배보다 멀면 부드럽게 말고 바로 이동 (없으면 항상 부드럽게)
+//   positionFromBottom: (선택) 화면 밖 질문으로 갈 때 저장 위치를 대화 끝에서부터의 거리로 계산 (없으면 위에서부터)
 
 // 대화 턴 키 (Claude, ChatGPT 실측 공통): 질문/답변 턴마다 붙는 고유 UUID
 const TURN_KEY_ATTR = 'data-turn-key';
@@ -32,8 +41,24 @@ const TURN_KEY_ATTR = 'data-turn-key';
 const SITES = {
   chatgpt: {
     match: h => h.includes('openai.com') || h.includes('chatgpt.com'),
-    selectorVersion: '2026.11.1',
+    selectorVersion: '2026.12.1',
     userMessage: '[data-user-message-bubble="true"]',
+    // 답변 영역 표시 제목 (실측: 보이는 턴마다 H4[data-conversation-role] user/assistant 1개씩,
+    // data-message-author-role은 0개라 사용 안 함)
+    assistantMessage: '[data-conversation-role="assistant"]',
+    // 한 턴에 질문+답변이 함께 있음 (실측: 보이는 턴 수 = 보이는 질문 수 3/3, 5/5)
+    // 질문 쪽에 이미지가 있는 턴은 뺌: 이미지만 보낸 질문 턴(말풍선 없음, 실측)
+    // 질문 이미지는 답변 요소보다 앞, 웹 검색 출처 아이콘은 답변 요소보다 뒤 (실측: 그림+텍스트 질문 pre1/post1, 텍스트만 pre0/post2)
+    // 답변 요소를 못 찾으면 이미지가 하나라도 있는 턴은 뺌 (오탐 방지)
+    countEvidence({ turns }) {
+      return turns.filter(t => {
+        const imgs = [...t.querySelectorAll('img')];
+        const answer = t.querySelector(this.assistantMessage);
+        if (!answer) return imgs.length === 0;
+        return !imgs.some(img => img.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }).length;
+    },
+    evidenceMin: 2,
     // 다른 대화로 이동해도 이전 대화의 질문을 숨긴 채 DOM에 남겨두므로 보이는 것만 사용
     visibleOnly: true,
     turns: true,
@@ -52,12 +77,29 @@ const SITES = {
     // waitMs는 첫 휠 신호부터 잼 (실측 1.4초의 약 1.8배)
     topLoad: { wheel: true, waitMs: 2500, maxMs: 40000 },
     // 이전 메시지를 아예 안 받아온 상태라 위쪽 빈 공간으로 판정할 수 없음 (실측: 11개 중 5개만, 빈 공간 없음)
-    moreAbove: 'untilLoaded'
+    moreAbove: 'untilLoaded',
+    // 새로고침 직후·답변이 끝난 직후에는 화면을 맨 아래에 붙잡아 둬서, 위로 이동해도 0.7초 뒤 맨 아래로 돌아감
+    // (실측 fromBottom 0). 사용자 휠 입력이 있으면 풀림: 휠 신호 1번 후 같은 이동 성공 (fromBottom 9693)
+    wheelBeforeJump: true,
+    // 답변 중에 보낸 질문은 앞 질문과 같은 턴에 들어감 (실측: 턴 4개에 질문 6개)
+    multiQuestionTurns: true,
+    // 부드럽게 이동하는 도중 화면을 다시 그려 위치가 어긋남 (실측 top -1019, 답변 중 top -5에서 멈춤)
+    smoothJumpMaxScreens: 1.5,
+    // 맨 아래로 끌려간 뒤 같은 위치로 가면 한참 위 질문이 나옴 (실측: 목표 9번인데 3번 근처) → 끝에서부터 거리 사용
+    positionFromBottom: true
   },
   claude: {
     match: h => h.includes('claude.ai'),
-    selectorVersion: '2026.11.1',
+    selectorVersion: '2026.12.1',
     userMessage: '[data-testid="user-message"]',
+    // 답변 턴은 턴 요소 자신이 assistant-message (실측: 23턴 중 12, 안쪽 요소가 아님)
+    assistantMessage: '[data-testid="assistant-message"]',
+    // 질문과 답변이 각각 별도 턴 → 답변이 아닌 턴 = 질문 턴 (실측: 23턴, 증거 11 = 질문 11)
+    // 이미지가 있는 턴은 뺌: 이미지만 보낸 질문 턴(user-message 없음), 파일/이미지를 만든 답변 턴 (실측)
+    countEvidence({ turns }) {
+      return turns.filter(t => !t.matches(this.assistantMessage) && !t.querySelector('img')).length;
+    },
+    evidenceMin: 2,
     visibleOnly: false,
     turns: true,
     relevantWithin: '[data-testid*="conversation"]',
@@ -70,8 +112,20 @@ const SITES = {
   },
   gemini: {
     match: h => h.includes('gemini.google.com') || h.includes('bard.google.com'),
-    selectorVersion: '2026.11.1',
+    selectorVersion: '2026.12.1',
     userMessage: '.user-query-bubble-with-background',
+    // 질문마다 답변 1개 (실측: model-response 수 = 질문 수 2/2, 7/7, 새 대화 0)
+    assistantMessage: 'model-response',
+    // 보이는 답변 수 - 이미지가 있는 질문 수 (이미지만 보낸 질문은 말풍선 없음, 실측)
+    // user-query 이름이 바뀌어도 빼는 수가 0이 될 뿐이라 감지는 유지됨
+    countEvidence() {
+      const answers = Array.from(document.querySelectorAll(this.assistantMessage))
+        .filter(el => el.checkVisibility()).length;
+      const imageQuestions = Array.from(document.querySelectorAll('user-query'))
+        .filter(q => q.querySelector('img')).length;
+      return Math.max(0, answers - imageQuestions);
+    },
+    evidenceMin: 3,
     visibleOnly: false,
     turns: false,
     relevantWithin: 'main[role="main"]',
@@ -101,6 +155,129 @@ const SITES = {
     }
   }
 };
+
+// ===== 1-0. 질문 목록이 비었을 때 고장 판정 (순수 함수) =====
+// s: { raw: 질문 요소 수, valid: 쓸 수 있는 질문 수, evidence: 질문이 있어야 할 증거 수(없으면 null), evidenceMin }
+// 'extract': 질문 요소는 있는데 텍스트를 못 뽑음 / 'selector': 질문 요소가 없는데 질문 턴은 그려져 있음 / null: 보류
+// 새 대화, 로딩 중, 이미지만 보낸 대화는 null (오탐 방지가 우선)
+function judgeEmptyList(s) {
+  if (s.raw >= 2 && s.valid === 0) return 'extract';
+  if (s.raw === 0 && s.evidence != null && s.evidenceMin != null && s.evidence >= s.evidenceMin) return 'selector';
+  return null;
+}
+
+// 판정 간격: 보류면 3 → 6 → 12 → 24초 뒤 다시 보고 끝 / 판정이 나오면 3초 뒤 한 번 더 같은지 확인
+const EMPTY_CHECK_DELAYS = [3000, 6000, 12000, 24000];
+const EMPTY_CHECK_CONFIRM_MS = 3000;
+
+// ===== 1-0-1. 고장 시 질문 선택자 후보 (구조만, 추천일 뿐 자동 적용하지 않음) =====
+// 텍스트, id, aria-*, title, href, src 등은 보지 않음. 이름은 영문 소문자, -, _ 만 통과 (숫자·공백이 있으면 버림)
+// 보고 Worker(report.js)와 같은 규칙
+const CANDIDATE_NAME_RE = /^[a-z][a-z_-]{0,40}$/;
+const CANDIDATE_TAG_RE = /^[a-z][a-z0-9-]{0,30}$/;
+// 값까지 볼 수 있는 구조 속성 (그 외 속성은 이름만)
+const CANDIDATE_VALUE_ATTRS = ['data-testid', 'data-message-author-role', 'data-conversation-role', 'data-turn', 'role'];
+const CANDIDATE_SKIP_ATTRS = new Set(['id', 'class', 'style', 'title', 'href', 'src', 'srcset', 'alt',
+  'placeholder', 'value', 'name', 'for', 'tabindex', 'dir', 'lang', 'hidden', TURN_KEY_ATTR]);
+const CANDIDATE_SKIP_TAGS = new Set(['script', 'style', 'svg', 'path', 'img', 'picture', 'source', 'video',
+  'canvas', 'iframe', 'button', 'input', 'textarea', 'br', 'hr', 'link', 'meta']);
+const CANDIDATE_HINT_RE = /user|human|query|prompt|request/;
+const CANDIDATE_MAX_SCAN = 4000;
+const CANDIDATE_MAX = 5;
+
+const countBucket = n => (n === 0 ? '0' : n === 1 ? '1' : '2+');
+
+// 기존 선택자에 쓰인 속성 이름과 클래스 이름
+function selectorNames(selector) {
+  return {
+    attrs: [...selector.matchAll(/\[([a-zA-Z_-]+)/g)].map(m => m[1].toLowerCase()).filter(n => CANDIDATE_NAME_RE.test(n)),
+    classes: [...selector.matchAll(/\.([a-zA-Z_-]+)/g)].map(m => m[1]).filter(n => CANDIDATE_NAME_RE.test(n))
+  };
+}
+
+// 요소 → { tag, attrs, values, classes } (구조 정보만)
+function describeElement(el) {
+  const tag = el.tagName.toLowerCase();
+  const attrs = [];
+  const values = {};
+  for (const { name, value } of el.attributes) {
+    if (CANDIDATE_SKIP_ATTRS.has(name) || name.startsWith('aria-') || !CANDIDATE_NAME_RE.test(name)) continue;
+    attrs.push(name);
+    if (CANDIDATE_VALUE_ATTRS.includes(name) && CANDIDATE_NAME_RE.test(value)) values[name] = value;
+  }
+  const classes = [...el.classList].filter(c => CANDIDATE_NAME_RE.test(c)).sort().slice(0, 6);
+  return { tag, attrs: attrs.sort().slice(0, 8), values, classes };
+}
+
+// roots 안(답변 요소 안은 제외)에서 같은 모양 요소끼리 묶어 점수를 매김
+// 점수: 2개 이상 20 / 보이는 요소 15 / 이름에 user·query 등 30 / 기존 선택자와 이름 겹침 20 / 개수 = 질문 턴 수 15
+function collectCandidates({ roots, excludeSelector, oldSelector, expected }) {
+  const old = selectorNames(oldSelector || '');
+  const groups = new Map();
+  let scanned = 0;
+  outer:
+  for (const root of roots) {
+    for (const el of root.querySelectorAll('*')) {
+      if (++scanned > CANDIDATE_MAX_SCAN) break outer;
+      const tag = el.tagName.toLowerCase();
+      if (CANDIDATE_SKIP_TAGS.has(tag) || !CANDIDATE_TAG_RE.test(tag)) continue;
+      if (excludeSelector && el.closest(excludeSelector)) continue;
+      const d = describeElement(el);
+      if (!d.attrs.length && !d.classes.length) continue;
+      // 글이 들어 있는 요소만 (내용은 읽지 않고 비었는지만 확인)
+      if (!el.textContent.trim()) continue;
+      const sig = JSON.stringify(d);
+      let g = groups.get(sig);
+      if (!g) groups.set(sig, g = { ...d, n: 0, visible: 0 });
+      g.n += 1;
+      if (el.checkVisibility()) g.visible += 1;
+    }
+  }
+
+  const scored = [...groups.values()].map(g => {
+    const names = [...g.attrs, ...Object.values(g.values), ...g.classes].join(' ');
+    const sharesOld = g.attrs.some(a => old.attrs.includes(a)) ||
+      g.classes.some(c => c.length >= 4 && old.classes.some(o => o.includes(c) || c.includes(o)));
+    let score = 0;
+    if (g.n >= 2) score += 20;
+    if (g.visible > 0) score += 15;
+    if (CANDIDATE_HINT_RE.test(names)) score += 30;
+    if (sharesOld) score += 20;
+    if (expected > 0 && g.n === expected) score += 15;
+    return { g, score };
+  });
+  scored.sort((a, b) => b.score - a.score || Math.abs(a.g.n - expected) - Math.abs(b.g.n - expected));
+  return scored.slice(0, CANDIDATE_MAX).map(({ g, score }) => ({
+    tag: g.tag, attrs: g.attrs, values: g.values, classes: g.classes, count: countBucket(g.n), score
+  }));
+}
+
+// 원인 힌트: 기존 선택자의 속성/클래스가 아직 있는지, 그 속성에 지금 보이는 값, 질문 턴 바로 아래 요소 모양
+function collectSelectorHints({ oldSelector, questionTurns }) {
+  const old = selectorNames(oldSelector || '');
+  const oldAttrs = old.attrs.map(name => {
+    const els = document.querySelectorAll(`[${name}]`);
+    // 질문 턴 안의 값을 먼저 (문서 순서대로면 사이드바 값만 채워짐, 실측 Claude)
+    const inTurns = questionTurns.flatMap(t => [...t.querySelectorAll(`[${name}]`)]);
+    const values = [...new Set([...inTurns, ...els].map(el => el.getAttribute(name)).filter(v => CANDIDATE_NAME_RE.test(v)))].slice(0, 5);
+    return { name, count: countBucket(els.length), values };
+  });
+  const oldClasses = old.classes.map(name => ({ name, count: countBucket(document.getElementsByClassName(name).length) }));
+  const seen = new Set();
+  const turnChildren = [];
+  for (const turn of questionTurns.slice(0, 3)) {
+    for (const child of turn.children) {
+      const tag = child.tagName.toLowerCase();
+      if (!CANDIDATE_TAG_RE.test(tag)) continue;
+      const { attrs } = describeElement(child);
+      const sig = tag + ':' + attrs.join(',');
+      if (seen.has(sig) || turnChildren.length >= 8) continue;
+      seen.add(sig);
+      turnChildren.push({ tag, attrs });
+    }
+  }
+  return { oldAttrs, oldClasses, turnChildren };
+}
 
 // ===== 1-1. 사이트 어댑터: SITES 설정을 읽어 동작 =====
 class ChatSiteAdapter {
@@ -423,6 +600,8 @@ class AicusNavigator {
     // 가상화 사이트(Claude, ChatGPT)용 누적 목록: data-turn-key → { key, text, y, element }
     this.questionMap = new Map();
     this.questionOrder = [];
+    // 바뀐 질문 키 기록: 이전 키 → 새 키 (ChatGPT). 키가 UUID라 대화끼리 섞이지 않아 탭 동안 유지
+    this.renamedKeys = new Map();
     this.questionMapUrl = window.location.href;
     // 같은 탭 안에서 대화별 누적 목록 기억 (메모리만 사용, 저장소 X, 새로고침하면 사라짐)
     this.conversationCache = new Map();
@@ -471,6 +650,9 @@ class AicusNavigator {
     this.starsEnabled = false;
     this.restoreStarsEnabled();
 
+    // 오류 정보 보내기 동의 (확장 service worker에 저장): undefined 아직 모름 / null 묻지 않음 / 'granted' / 'declined'
+    this.reportConsent = undefined;
+
     // 어댑터 초기화
     this.adapter = new ChatSiteAdapter();
     
@@ -482,7 +664,8 @@ class AicusNavigator {
     this.setupMutationObserver();
     this.scanForQuestions();
     this.show();
-    
+    this.loadReportConsent();
+
     // 다크모드 변경 감지
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     mediaQuery.addEventListener('change', () => this.updateTheme());
@@ -508,8 +691,125 @@ class AicusNavigator {
       turns: this.getRenderedTurns().length,
       turnsAll: document.querySelectorAll(`[${TURN_KEY_ATTR}]`).length,
       map: this.questionMap.size,
-      list: this.questions.length
+      list: this.questions.length,
+      evidence: this.countEvidence()
     });
+  }
+
+  // 질문이 있어야 할 증거 개수 (SITES.countEvidence, 없으면 null)
+  countEvidence() {
+    const site = this.adapter.site;
+    if (!site?.countEvidence) return null;
+    return site.countEvidence({ turns: site.turns ? this.getRenderedTurns() : [] });
+  }
+
+  // ----- 질문 목록이 비었을 때 고장 판정 -----
+  // 목록이 0개로 그려질 때 시작, 질문이 잡히거나 대화가 바뀌거나 패널이 닫히면 중단
+  // 대화(주소)마다 한 번만: 확정(brokenState)되거나 끝까지 보류면 같은 주소에서 다시 시작하지 않음
+
+  // 판정에 쓰는 개수 (개수만, 텍스트 없음)
+  collectEmptyState() {
+    const site = this.adapter.site;
+    const userMessages = this.adapter.getUserMessages();
+    const valid = userMessages.filter(el => this.isValidQuestion(this.adapter.extractText(el))).length;
+    return {
+      raw: site ? document.querySelectorAll(site.userMessage).length : 0,
+      visible: userMessages.length,
+      valid,
+      turns: this.getRenderedTurns().length,
+      answers: site?.assistantMessage ? document.querySelectorAll(site.assistantMessage).length : 0,
+      evidence: this.countEvidence(),
+      evidenceMin: site?.evidenceMin ?? null
+    };
+  }
+
+  // 고장 확정 시 한 번만: 질문 선택자 후보와 원인 힌트 (구조 정보만)
+  collectBrokenDetails() {
+    const site = this.adapter.site;
+    if (!site) return { candidates: [], hints: null };
+    const turns = site.turns ? this.getRenderedTurns() : [];
+    const questionTurns = site.assistantMessage ? turns.filter(t => !t.matches(site.assistantMessage)) : turns;
+    const roots = turns.length ? turns : [document.querySelector('main') || document.body];
+    return {
+      candidates: collectCandidates({
+        roots,
+        excludeSelector: site.assistantMessage || null,
+        oldSelector: site.userMessage,
+        expected: this.countEvidence() ?? 0
+      }),
+      hints: collectSelectorHints({ oldSelector: site.userMessage, questionTurns })
+    };
+  }
+
+  startEmptyCheck() {
+    const url = window.location.href;
+    if (this.emptyCheck || this.emptyCheckDoneUrl === url) return;
+    this.emptyCheck = { url, step: 0, last: null, timer: null };
+    this.scheduleEmptyCheck(EMPTY_CHECK_DELAYS[0]);
+  }
+
+  scheduleEmptyCheck(ms) {
+    clearTimeout(this.emptyCheck.timer);
+    this.emptyCheck.timer = setTimeout(() => this.runEmptyCheck(), ms);
+  }
+
+  runEmptyCheck() {
+    const check = this.emptyCheck;
+    if (!check) return;
+    if (window.location.href !== check.url || this.questions.length > 0) {
+      this.resetEmptyCheck();
+      return;
+    }
+    // 전체 불러오기 중 / 탭이 가려짐: 이번 차례는 세지 않고 미룸
+    if (this.isLoadingAll || document.hidden) {
+      this.scheduleEmptyCheck(EMPTY_CHECK_CONFIRM_MS);
+      return;
+    }
+
+    // 판정에 쓰는 개수는 raw/visible이 다를 수 있어 visible 기준 (ChatGPT는 숨긴 이전 대화 질문이 raw에 섞임)
+    const state = this.collectEmptyState();
+    const kind = judgeEmptyList({ ...state, raw: state.visible });
+    debugLog('empty check', { step: check.step, kind, ...state });
+
+    if (kind && kind === check.last) {
+      // 같은 판정 연속 2번 → 확정 (안내·전송은 다음 단계에서 이 값을 사용)
+      this.brokenState = { url: check.url, kind, state, ...this.collectBrokenDetails() };
+      debugLog('broken', { kind, ...state });
+      debugLog('candidates', this.brokenState.candidates);
+      debugLog('hints', this.brokenState.hints);
+      this.maybeSendReport();
+      this.finishEmptyCheck();
+      // 빈 목록 자리에 안내문 표시 (finish 후라 판정을 다시 시작하지 않음)
+      this.updateQuestionsList();
+      return;
+    }
+    check.last = kind;
+    if (kind) {
+      this.scheduleEmptyCheck(EMPTY_CHECK_CONFIRM_MS);
+      return;
+    }
+    check.step += 1;
+    if (check.step >= EMPTY_CHECK_DELAYS.length) {
+      debugLog('empty check done', { kind: null });
+      this.finishEmptyCheck();
+      return;
+    }
+    this.scheduleEmptyCheck(EMPTY_CHECK_DELAYS[check.step]);
+  }
+
+  // 이 주소에서는 더 검사하지 않음 (판정 결과 brokenState는 유지)
+  finishEmptyCheck() {
+    if (this.emptyCheck) clearTimeout(this.emptyCheck.timer);
+    this.emptyCheckDoneUrl = this.emptyCheck?.url ?? null;
+    this.emptyCheck = null;
+  }
+
+  // 중단하고 판정 결과도 지움 (질문이 잡힘 / 대화 바뀜 / 패널 닫힘)
+  resetEmptyCheck() {
+    if (this.emptyCheck) clearTimeout(this.emptyCheck.timer);
+    this.emptyCheck = null;
+    this.emptyCheckDoneUrl = null;
+    this.brokenState = null;
   }
 
   scanForQuestions() {
@@ -565,6 +865,19 @@ class AicusNavigator {
     return row ? row.getAttribute(TURN_KEY_ATTR) : null;
   }
 
+  // 질문 키: 턴 키 + 턴 안 순서. ChatGPT는 답변 중에 보낸 질문이 앞 질문과 같은 턴에 들어감
+  // (실측: 턴 4개에 질문 6개, 턴 하나에 질문 2개). 첫 질문은 턴 키 그대로 두어 저장된 별표와 호환
+  // multiQuestionTurns 설정이 있는 사이트만 해당, 나머지는 턴 키 그대로
+  getQuestionKey(el) {
+    const site = this.adapter.site;
+    if (!site?.multiQuestionTurns) return this.getTurnKey(el);
+    const row = el.closest(`[${TURN_KEY_ATTR}]`);
+    if (!row) return null;
+    const key = row.getAttribute(TURN_KEY_ATTR);
+    const index = [...row.querySelectorAll(site.userMessage)].indexOf(el);
+    return index > 0 ? `${key}#${index}` : key;
+  }
+
   // 지금 그려져 있는 대화 턴(질문+답변, 바깥쪽 것만). Claude/ChatGPT에서 측정 확인
   getRenderedTurns() {
     return [...document.querySelectorAll(`[${TURN_KEY_ATTR}]`)]
@@ -618,6 +931,7 @@ class AicusNavigator {
       this.questionOrder = cached ? [...cached.order] : [];
       this.questionMapUrl = window.location.href;
       this.scroller = null;
+      this.resetEmptyCheck();
       return true;
     }
     return false;
@@ -659,7 +973,7 @@ class AicusNavigator {
     const findRenamedKey = this.adapter.site?.findRenamedKey;
 
     userMessages.forEach(el => {
-      const key = this.getTurnKey(el);
+      const key = this.getQuestionKey(el);
       if (!key) return;
       const text = this.adapter.extractText(el);
       if (!text || !this.isValidQuestion(text)) return;
@@ -667,25 +981,32 @@ class AicusNavigator {
       // 키가 바뀌는 사이트(ChatGPT)만: 새 질문으로 추가하지 않고 기존 항목의 키만 교체
       // 처음 보는 키일 때만 실행되므로 평소 스캔 비용은 늘지 않음
       if (findRenamedKey && this.questionMap.size > 0 && !this.questionMap.has(key)) {
-        if (!renderedKeys) renderedKeys = new Set(userMessages.map(m => this.getTurnKey(m)));
+        if (!renderedKeys) renderedKeys = new Set(userMessages.map(m => this.getQuestionKey(m)));
         const candidates = this.questionOrder
           .filter(k => !renderedKeys.has(k))
           .map(k => this.questionMap.get(k))
           .filter(Boolean);
         const oldKey = findRenamedKey(el, text, candidates);
         debugLog('new turn key', { renamed: !!oldKey, map: this.questionMap.size, rendered: userMessages.length });
-        if (oldKey) this.renameQuestionKey(oldKey, key);
+        // 목록도 다시 만들어야 클릭할 때 바뀐 키로 찾음 (안 하면 다음 변화 전까지 이동 실패)
+        if (oldKey) {
+          this.renameQuestionKey(oldKey, key);
+          changed = true;
+        }
       }
 
       const prev = this.questionMap.get(key);
       if (!prev || prev.text !== text) changed = true;
 
       let y = prev ? prev.y : null;
+      // fromBottom: 대화 끝에서부터의 거리 (positionFromBottom 사이트에서 이동 위치로 사용)
+      let fromBottom = prev ? prev.fromBottom : null;
       if (measure) {
         scroller = this.findScroller(el);
         y = this.getScrollY(el, scroller);
+        fromBottom = scroller.scrollHeight - y;
       }
-      this.questionMap.set(key, { key, text, y, element: el });
+      this.questionMap.set(key, { key, text, y, fromBottom, element: el });
 
       // 앞에서 처리한 질문 바로 뒤에 오도록 순서 병합
       const idx = this.questionOrder.indexOf(key);
@@ -711,7 +1032,18 @@ class AicusNavigator {
     this.questionMap.set(newKey, { ...entry, key: newKey });
     const idx = this.questionOrder.indexOf(oldKey);
     if (idx !== -1) this.questionOrder[idx] = newKey;
+    this.renamedKeys.set(oldKey, newKey);
     this.stars.rename(this.getConversationId(), oldKey, newKey);
+  }
+
+  // 키가 여러 번 바뀌었어도 지금 목록에 있는 최신 키로 따라감
+  resolveQuestionKey(key) {
+    const seen = new Set();
+    while (!this.questionMap.has(key) && this.renamedKeys.has(key) && !seen.has(key)) {
+      seen.add(key);
+      key = this.renamedKeys.get(key);
+    }
+    return key;
   }
 
   // 별표를 대화별로 나누는 기준: 주소의 경로 (예: /c/<id>, /chat/<id>, /app/<id>)
@@ -792,6 +1124,41 @@ class AicusNavigator {
       if (AICUS_DEBUG) {
         debugLog('empty', { ms: Math.round(performance.now() - (this.navAt || 0)), kind: hasQuestions ? 'searching' : offscreenOnly ? 'offscreen' : 'notfound' });
       }
+      this.startEmptyCheck();
+
+      // 고장으로 확정된 대화: 빈 목록 문구 대신 안내 (팝업·배지 없이 목록 자리에만)
+      if (this.brokenState && this.brokenState.url === window.location.href) {
+        content.innerHTML = `
+          <div class="empty-state broken-notice">
+            <div>⚠ 이 사이트 화면이 바뀌어<br>질문을 찾지 못하고 있어요.</div>
+            <div class="empty-sub">업데이트로 고칠게요. 조금만 기다려 주세요.</div>
+            ${['sent', 'duplicate', 'already'].includes(this.brokenState.reportStatus)
+              ? '<div class="empty-sub">오류 정보를 개발자에게 보냈어요. 고마워요!</div>' : ''}
+          </div>
+          ${this.reportConsent === null ? `
+          <div class="report-card">
+            <div>오류 정보를 보내 주시면 더 빨리 고칠 수 있어요.</div>
+            <div class="report-card-sub">질문이나 대화 내용은 보내지 않고,<br>어느 사이트의 어떤 부분이 안 되는지만 보내요.</div>
+            <details class="report-card-detail">
+              <summary>보내는 항목</summary>
+              사이트 이름, 오류 종류, 확장 버전, 질문·답변 개수(0/1/2개 이상),
+              질문 위치를 찾는 데 쓰는 페이지 구조 이름(태그·속성·클래스)
+              <div class="report-card-note">* 개인정보 등 다른 내용은 절대 보내지 않아요.</div>
+            </details>
+            <div class="report-card-btns">
+              <button class="report-yes">보내기</button>
+              <button class="report-no">괜찮아요</button>
+            </div>
+            <div class="report-card-sub">설정(⚙)에서 언제든 바꿀 수 있어요.</div>
+          </div>` : ''}
+        `;
+        content.querySelector('.report-yes')?.addEventListener('click', () => this.setReportConsent('granted'));
+        content.querySelector('.report-no')?.addEventListener('click', () => this.setReportConsent('declined'));
+        // 패널이 작으면 안내문·카드가 잘리므로 넘칠 때 스크롤되게 (패널 크기는 바꾸지 않음)
+        this.checkScrollNeed();
+        content.querySelector('.report-card-detail')?.addEventListener('toggle', () => this.checkScrollNeed());
+        return;
+      }
 
       content.innerHTML = `
         <div class="empty-state">
@@ -801,6 +1168,9 @@ class AicusNavigator {
       `;
       return;
     }
+
+    // 질문이 잡히면 고장 판정 중단·해제
+    this.resetEmptyCheck();
 
     const conv = this.getConversationId();
     const questionsHTML = this.questions.map(question => {
@@ -1276,6 +1646,145 @@ class AicusNavigator {
         color: #e2e8f0;
       }
 
+      /* 오류 정보 설정: 커피 항목처럼 구분선 위, 설명은 마우스를 올렸을 때만 */
+      .report-section {
+        margin-top: 8px;
+        padding: 6px 8px;
+        line-height: 1.5;
+        border-top: 1px solid var(--border-color);
+        border-radius: 4px;
+      }
+
+      .dark .report-section {
+        border-top-color: var(--border-color-dark);
+      }
+
+      .report-section:hover {
+        background: var(--hover-bg);
+      }
+
+      .dark .report-section:hover {
+        background: var(--hover-bg-dark);
+      }
+
+      .report-setting {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: #333;
+        cursor: pointer;
+      }
+
+      .dark .report-setting {
+        color: #e2e8f0;
+      }
+
+      .report-toggle {
+        accent-color: var(--accent-color);
+        width: 13px;
+        height: 13px;
+        margin: 0;
+        flex-shrink: 0;
+        cursor: pointer;
+      }
+
+      /* 꺼짐 상태 테두리만 진한 회색 (켜짐은 기본 모양 유지) */
+      .report-toggle:not(:checked) {
+        -webkit-appearance: none;
+        appearance: none;
+        border: 1px solid #c4c4c4;
+        border-radius: 3px;
+        background: transparent;
+      }
+
+      .dark .report-toggle:not(:checked) {
+        border-color: #6b7280;
+      }
+
+      .report-setting-sub {
+        max-height: 0;
+        overflow: hidden;
+        opacity: 0;
+        margin-left: 19px;
+        font-size: 10px;
+        color: #666;
+        transition: all 0.3s ease;
+      }
+
+      .dark .report-setting-sub {
+        color: #a0a0a0;
+      }
+
+      .report-section:hover .report-setting-sub {
+        max-height: 40px;
+        opacity: 1;
+        margin-top: 4px;
+      }
+
+      .report-card {
+        margin: 0 12px 12px;
+        padding: 12px;
+        border-radius: 10px;
+        border: 1px solid var(--border-color);
+        font-size: 12px;
+        color: #555;
+        text-align: center;
+      }
+
+      .dark .report-card {
+        border-color: var(--border-color-dark);
+        color: #cbd5e1;
+      }
+
+      .report-card-sub {
+        margin-top: 6px;
+        font-size: 11px;
+        color: #888;
+      }
+
+      .report-card-detail {
+        margin-top: 6px;
+        font-size: 11px;
+        color: #888;
+        text-align: left;
+      }
+
+      .broken-notice {
+        padding: 16px 16px 12px;
+      }
+
+      .report-card-note {
+        margin-top: 4px;
+      }
+
+      .report-card-detail summary {
+        cursor: pointer;
+        text-align: center;
+      }
+
+      .report-card-btns {
+        display: flex;
+        gap: 8px;
+        justify-content: center;
+        margin-top: 10px;
+      }
+
+      .report-card-btns button {
+        padding: 6px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--accent-color);
+        font-size: 12px;
+        cursor: pointer;
+        background: transparent;
+        color: inherit;
+      }
+
+      .report-card-btns .report-yes {
+        background: var(--accent-color);
+        color: #fff;
+      }
+
       .color-palette {
         display: grid;
         grid-template-columns: repeat(6, 1fr);
@@ -1314,9 +1823,9 @@ class AicusNavigator {
         text-shadow: 0 1px 2px rgba(0,0,0,0.5);
       }
 
+      /* 오류 정보 설정 줄(.report-section)과 같은 크기·여백 */
       .coffee-section {
         margin-top: 8px;
-        padding-top: 8px;
         border-top: 1px solid var(--border-color);
         display: flex;
         align-items: center;
@@ -1325,6 +1834,8 @@ class AicusNavigator {
         transition: all 0.2s ease;
         border-radius: 4px;
         padding: 6px 8px;
+        font-size: 12px;
+        line-height: 1.5;
       }
 
       .coffee-section:hover {
@@ -1340,26 +1851,38 @@ class AicusNavigator {
       }
 
       .coffee-emoji {
-        font-size: 14px;
+        font-size: 12px;
+        width: 13px;
+        text-align: center;
         flex-shrink: 0;
       }
 
+      /* 평소 "Coffee?", 마우스를 올리면 "개발자에게 커피 한잔 사주기!" */
+      .coffee-label,
       .coffee-text {
-        font-size: 10px;
-        color: #666;
-        opacity: 0;
-        transform: translateX(-10px);
-        transition: all 0.3s ease;
+        font-size: 12px;
+        color: #333;
         white-space: nowrap;
+        animation: coffee-fade 0.3s ease;
       }
 
+      .dark .coffee-label,
       .dark .coffee-text {
-        color: #a0a0a0;
+        color: #e2e8f0;
+      }
+
+      .coffee-text,
+      .coffee-section:hover .coffee-label {
+        display: none;
       }
 
       .coffee-section:hover .coffee-text {
-        opacity: 1;
-        transform: translateX(0);
+        display: inline;
+      }
+
+      @keyframes coffee-fade {
+        from { opacity: 0; transform: translateX(-6px); }
+        to { opacity: 1; transform: translateX(0); }
       }
 
       .resize-handle {
@@ -1455,8 +1978,16 @@ class AicusNavigator {
       <div class="settings-panel">
         <div class="settings-title">테마 색상</div>
         <div class="color-palette"></div>
+        <div class="report-section">
+          <label class="report-setting">
+            <input type="checkbox" class="report-toggle" disabled>
+            <span>오류 정보 개발자에게 보내기</span>
+          </label>
+          <div class="report-setting-sub">질문을 못 찾을 때만, 질문·대화 내용 없이 오류 정보만 보내요.</div>
+        </div>
         <div class="coffee-section">
           <span class="coffee-emoji">☕</span>
+          <span class="coffee-label">Coffee?</span>
           <span class="coffee-text">개발자에게 커피 한잔 사주기!</span>
         </div>
       </div>
@@ -1486,7 +2017,11 @@ class AicusNavigator {
     });
     this.updateColorPalette();
     this.applyColorScheme();
-    
+    navigator.querySelector('.report-toggle').addEventListener('change', (e) => {
+      this.setReportConsent(e.target.checked ? 'granted' : 'declined');
+    });
+    this.updateReportToggle();
+
     setTimeout(() => this.updateContentHeight(), 0);
   }
 
@@ -1994,7 +2529,8 @@ class AicusNavigator {
     }
   }
 
-  scrollToQuestion(question) {
+  // attempt: 맨 아래로 끌려 돌아가 다시 시도하는 횟수 (wheelBeforeJump 사이트만)
+  scrollToQuestion(question, attempt = 0) {
     // 키가 없는 사이트(Gemini 등): 기존 방식
     if (!question.key) {
       if (question.element) {
@@ -2004,20 +2540,61 @@ class AicusNavigator {
       return;
     }
 
-    const findLive = () => this.adapter.getUserMessages().find(el => this.getTurnKey(el) === question.key);
+    const site = this.adapter.site;
+    // 키가 바뀌는 사이트(ChatGPT): 클릭 시점에 바뀐 키를 먼저 반영 (다음 스캔을 기다리면 그동안 이동 실패)
+    // 순번이 아니라 키로 다시 찾음: 위에 이전 질문이 붙으면 순번이 밀려 다른 질문을 고름 (실측: 다시 시도 때 idx 2 → 0)
+    if (site?.findRenamedKey) {
+      this.captureRendered();
+      const key = this.resolveQuestionKey(question.key);
+      question = this.questions.find(q => q.key === key) || question;
+    }
+    // 사이트가 화면을 맨 아래에 붙잡아 두는 경우 위로 휠 신호로 풀어 줌 (화면은 움직이지 않음)
+    const releasePin = s => {
+      if (site?.wheelBeforeJump) s?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }));
+    };
+
+    const findLive = () => this.adapter.getUserMessages().find(el => this.getQuestionKey(el) === question.key);
 
     // smooth: 이미 렌더된 질문으로 갈 때 / instant: 한 화면씩 찾아온 뒤 (애니메이션이 겹쳐 버벅이지 않도록)
     const scrollAndSettle = (el, behavior = 'smooth') => {
+      // smoothJumpMaxScreens 사이트: 멀리 있는 질문은 바로 이동 (부드럽게 가는 도중 다시 그려져 끊기지 않도록)
+      if (behavior === 'smooth' && site?.smoothJumpMaxScreens) {
+        const r = el.getBoundingClientRect();
+        const distance = Math.abs(r.top + r.height / 2 - window.innerHeight / 2);
+        if (distance > window.innerHeight * site.smoothJumpMaxScreens) behavior = 'instant';
+      }
       el.scrollIntoView({ behavior, block: 'center' });
       this.highlightElement(el);
+      // 도착한 뒤에도 다시 맨 아래로 끌려가는 경우가 있어(실측) 도착 직후 한 번 더 휠 신호 (추정 대응)
+      if (site?.wheelBeforeJump) setTimeout(() => releasePin(this.findScroller(el)), 150);
       // 스크롤 중 위쪽 질문이 다시 렌더되며 높이가 바뀌면 목표에서 벗어날 수 있어 한 번 보정
       setTimeout(() => {
         const live = findLive();
+        const s = this.findScroller(live || el);
+        const fromBottom = Math.round(s.scrollHeight - s.scrollTop - s.clientHeight);
+        debugLog('jump settle', {
+          idx: this.questionOrder.indexOf(question.key),
+          live: !!live,
+          top: live ? Math.round(live.getBoundingClientRect().top) : null,
+          fromBottom,
+          attempt,
+          behavior
+        });
+        // 맨 아래로 끌려 돌아감: 목표가 안 보이는데 맨 아래에 있음 → 휠 신호부터 다시 시도
+        // 끌어내리는 도중에 다시 가면 또 밀려나므로(실측: 한 화면씩 8번 찾음) 잠깐 기다린 뒤 시도
+        if (site?.wheelBeforeJump && attempt < 2 && fromBottom < 5) {
+          const rect = live?.getBoundingClientRect();
+          if (!rect || rect.bottom < 0 || rect.top > window.innerHeight) {
+            setTimeout(() => this.scrollToQuestion(question, attempt + 1), 300);
+            return;
+          }
+        }
         if (!live) return;
         // 스크롤이 끝난 뒤의 정확한 위치로 저장값 갱신 (다음 점프가 정확해지도록)
         const stored = this.questionMap.get(question.key);
         if (stored) {
-          stored.y = this.getScrollY(live, this.findScroller(live));
+          stored.y = this.getScrollY(live, s);
+          stored.fromBottom = s.scrollHeight - stored.y;
         }
         const rect = live.getBoundingClientRect();
         if (rect.top < 0 || rect.bottom > window.innerHeight) {
@@ -2027,7 +2604,22 @@ class AicusNavigator {
       }, 700);
     };
 
+    const getScroller = () => {
+      const anyRendered = this.getAnchorElement();
+      return this.scroller && this.scroller.isConnected
+        ? this.scroller
+        : (anyRendered ? this.findScroller(anyRendered) : null);
+    };
+    if (site?.wheelBeforeJump) releasePin(getScroller());
+
     const live = findLive();
+    debugLog('jump', {
+      idx: this.questionOrder.indexOf(question.key),
+      list: this.questionOrder.length,
+      live: !!live,
+      hasY: question.y != null,
+      attempt
+    });
     if (live) {
       scrollAndSettle(live);
       return;
@@ -2035,15 +2627,18 @@ class AicusNavigator {
 
     // DOM에서 빠진 질문: 저장된 위치(있으면)로 먼저 이동한 뒤,
     // 지금 렌더된 질문들과 목록 순서를 비교해 위/아래로 한 화면씩 이동하며 다시 찾기
-    const anyRendered = this.getAnchorElement();
-    const scroller = this.scroller && this.scroller.isConnected
-      ? this.scroller
-      : (anyRendered ? this.findScroller(anyRendered) : null);
+    const scroller = getScroller();
     if (!scroller) return;
 
     const targetIdx = this.questionOrder.indexOf(question.key);
-    if (question.y != null) {
-      this.jumpScroll(scroller, Math.max(0, question.y - scroller.clientHeight / 2));
+    // positionFromBottom 사이트: 위쪽 턴을 빼고 다시 그려 위에서부터의 위치가 바뀌므로 끝에서부터의 거리로 이동
+    const pos = site?.positionFromBottom ? (this.questionMap.get(question.key) || question) : question;
+    const targetY = site?.positionFromBottom && pos.fromBottom != null
+      ? scroller.scrollHeight - pos.fromBottom
+      : pos.y;
+    debugLog('jump target', { height: Math.round(scroller.scrollHeight), y: pos.y, targetY: targetY != null ? Math.round(targetY) : null });
+    if (targetY != null) {
+      this.jumpScroll(scroller, Math.max(0, targetY - scroller.clientHeight / 2));
     }
 
     // 대화 전체를 한쪽 끝에서 반대쪽 끝까지 훑을 수 있는 횟수 (긴 답변이 많아도 중간에 멈추지 않도록)
@@ -2057,15 +2652,20 @@ class AicusNavigator {
         scrollAndSettle(el, 'instant');
         return;
       }
-      if (++tries > maxTries) return;
+      if (++tries > maxTries) {
+        debugLog('jump gave up', { idx: targetIdx, tries });
+        return;
+      }
 
       // 렌더된 질문 중 목록에서 가장 앞선 것 기준으로 방향 결정
       // (Claude는 마지막 질문을 항상 렌더해 두므로 최댓값이 아니라 최솟값을 기준으로 삼는다)
       const renderedIdx = this.adapter.getUserMessages()
-        .map(m => this.questionOrder.indexOf(this.getTurnKey(m)))
+        .map(m => this.questionOrder.indexOf(this.getQuestionKey(m)))
         .filter(i => i >= 0);
       const minIdx = renderedIdx.length ? Math.min(...renderedIdx) : -1;
       const dir = minIdx === -1 || targetIdx < minIdx ? -1 : 1;
+      debugLog('jump step', { tries, target: targetIdx, minIdx, dir });
+      releasePin(scroller);
       this.jumpScroll(scroller, scroller.scrollTop + dir * stepSize);
       setTimeout(step, 150);
     };
@@ -2191,6 +2791,73 @@ class AicusNavigator {
     } catch (e) {
       // 저장 실패(용량 초과 등): 이번 화면에서만 적용
     }
+  }
+
+  // ----- 오류 정보 보내기 동의 -----
+  // 확장 service worker와 메시지 (확장을 새로고침해 연결이 끊긴 탭 등 실패하면 null)
+  async sendToBackground(msg) {
+    try {
+      const res = await chrome.runtime.sendMessage(msg);
+      return res && res.ok ? res : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async loadReportConsent() {
+    const res = await this.sendToBackground({ type: 'aicus:getConsent' });
+    // 못 읽으면 undefined 유지 → 동의 카드를 띄우지 않음
+    if (res) this.reportConsent = res.consent;
+    this.updateReportToggle();
+    if (this.brokenState) this.updateQuestionsList();
+    this.maybeSendReport();
+  }
+
+  async setReportConsent(value) {
+    const res = await this.sendToBackground({ type: 'aicus:setConsent', value });
+    if (res) this.reportConsent = res.consent;
+    debugLog('consent', { value, saved: !!res });
+    this.updateReportToggle();
+    if (this.brokenState) this.updateQuestionsList();
+    this.maybeSendReport();
+  }
+
+  // 동의했고 이 대화에서 고장이 확정됐으면 한 번만 보고 (보낼지 최종 판단과 하루 1번 제한은 background에서)
+  async maybeSendReport() {
+    const broken = this.brokenState;
+    if (!broken || broken.reportStatus || this.reportConsent !== 'granted') return;
+    if (broken.url !== window.location.href) return;
+    const site = this.adapter.site;
+    const s = broken.state;
+    const report = {
+      site: this.adapter.siteId,
+      kind: broken.kind,
+      selectorVersion: site.selectorVersion,
+      counts: {
+        raw: countBucket(s.raw),
+        visible: countBucket(s.visible),
+        valid: countBucket(s.valid),
+        turns: countBucket(s.turns),
+        answers: countBucket(s.answers)
+      },
+      candidates: broken.candidates || [],
+      hints: broken.hints || undefined
+    };
+    if (this.adapter.siteId === 'gemini') report.geminiRoot = !!document.querySelector('main');
+    broken.reportStatus = 'pending';
+    const res = await this.sendToBackground({ type: 'aicus:report', report });
+    const status = res ? res.status : 'failed';
+    debugLog('report', { status });
+    // 보냄/이미 보냄만 기록. 실패·동의 없음은 비워 두어 다음 동의 변경 때 다시 시도
+    broken.reportStatus = ['sent', 'duplicate', 'already'].includes(status) ? status : null;
+    if (this.brokenState === broken) this.updateQuestionsList();
+  }
+
+  updateReportToggle() {
+    const toggle = this.shadowRoot?.querySelector('.report-toggle');
+    if (!toggle) return;
+    toggle.checked = this.reportConsent === 'granted';
+    toggle.disabled = this.reportConsent === undefined;
   }
 
   restoreStarsEnabled() {
@@ -2410,6 +3077,7 @@ createDonationModal() {
   }
 
   destroy() {
+    this.resetEmptyCheck();
     if (this.observer) {
       this.observer.stop();
     }
